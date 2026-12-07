@@ -11,7 +11,7 @@ export interface TelegramConfig {
   appUrl: string;
 }
 
-const BANNER_ASSET_PATH = '/src/assets/images/ludo_challenge_banner_1796661678547.jpg';
+const BANNER_ASSET_PATH = '/ludo-banner.jpg';
 
 export function sanitizeShortName(raw?: string): string {
   // Telegram short names only allow a-z, A-Z, 0-9, and underscore (no spaces!)
@@ -120,12 +120,14 @@ async function callTelegramApi(
       body: JSON.stringify(payload),
     });
     const json = (await response.json()) as { ok: boolean; description?: string; result?: unknown };
+    if (!json.ok) {
+      console.error(`Telegram API ${method} failed:`, json.description ?? 'Unknown error');
+    }
     return json;
   } catch (error) {
-    return {
-      ok: false,
-      description: error instanceof Error ? error.message : 'Network error calling Telegram API',
-    };
+    const message = error instanceof Error ? error.message : 'Network error calling Telegram API';
+    console.error(`Telegram API ${method} exception:`, message);
+    return { ok: false, description: message };
   }
 }
 
@@ -137,7 +139,17 @@ export function buildMiniAppJoinUrl(config: TelegramConfig, roomId: string): str
   if (config.appUrl) {
     return `${config.appUrl}/?room=${encodeURIComponent(roomId)}`;
   }
-  return `https://t.me/LudoArenaBot/${shortName}?startapp=${encodeURIComponent(roomId)}`;
+  return `https://t.me/LudoPlayGameBot/${shortName}?startapp=${encodeURIComponent(roomId)}`;
+}
+
+function buildBannerPreviewOptions(config: TelegramConfig): Record<string, unknown> | undefined {
+  if (!config.appUrl.startsWith('https://')) return undefined;
+  return {
+    is_disabled: false,
+    url: `${config.appUrl}${BANNER_ASSET_PATH}`,
+    prefer_large_media: true,
+    show_above_text: true,
+  };
 }
 
 function buildChallengeCaptionHtml(
@@ -150,9 +162,10 @@ function buildChallengeCaptionHtml(
   const safeName = escapeHtml(challengerName);
 
   if (!room || room.players.length === 0) {
+    const targetPhrase = maxPlayers === 2 ? 'a player' : 'players';
     return [
-      `<b>${safeName}</b> started a new game of <b>Ludo Arena</b> (${modeTag} · ${maxPlayers}P)`,
-      `<blockquote>⏳ Waiting for players to join...</blockquote>`,
+      `<b>${safeName}</b> challenges you to play <b>Ludo Arena</b> (${modeTag} · ${maxPlayers}P)`,
+      `<blockquote>⏳ Waiting for ${targetPhrase} to join...</blockquote>`,
     ].join('\n');
   }
 
@@ -169,7 +182,7 @@ function buildChallengeCaptionHtml(
 
   if (room.status === 'PLAYING') {
     return [
-      `<b>${safeName}</b> started a new game of <b>Ludo Arena</b> (${modeTag})`,
+      `<b>${safeName}</b> started a game of <b>Ludo Arena</b> (${modeTag})`,
       `<blockquote>🎮 Match in progress (${room.players.length}/${room.maxPlayers}): ${rosterNames}</blockquote>`,
     ].join('\n');
   }
@@ -182,7 +195,7 @@ function buildChallengeCaptionHtml(
     openCount > 0 ? `\n⏳ Waiting for ${openCount} more (${room.players.length}/${room.maxPlayers})...` : '';
 
   return [
-    `<b>${safeName}</b> started a new game of <b>Ludo Arena</b> (${modeTag})`,
+    `<b>${safeName}</b> started a game of <b>Ludo Arena</b> (${modeTag})`,
     `<blockquote>${joinLines}${footerLine}</blockquote>`,
   ].join('\n');
 }
@@ -220,10 +233,12 @@ export async function syncTelegramChallengeCard(
     if (res.ok) return;
   }
 
+  const linkPreviewOptions = buildBannerPreviewOptions(config);
   await callTelegramApi(config.botToken, 'editMessageText', {
     inline_message_id: meta.inlineMessageId,
     text: html,
     parse_mode: 'HTML',
+    ...(linkPreviewOptions ? { link_preview_options: linkPreviewOptions } : {}),
     reply_markup: replyMarkup,
   });
 }
@@ -275,101 +290,78 @@ export async function handleTelegramWebhookUpdate(
     return;
   }
 
-  // 2. Inline Query (@LudoPlayGameBot in any DM or Group Chat)
+  // 2. Inline Query (@LudoPlayGameBot in any DM or Group Chat) — Matcho-style Article popup + Large Above-Text Banner Card
   if (update.inline_query) {
     const { id: queryId, from, chat_type: chatType } = update.inline_query;
     const senderName =
       [from.first_name, from.last_name].filter(Boolean).join(' ').trim() || 'A friend';
 
-    // Matcho-style smart seat sizing: 2 players in DM/Saved Messages, 4 players in Groups
+    // Smart seat sizing: 2 players in DM/Saved Messages, 4 players in Groups
     const isGroup = chatType === 'group' || chatType === 'supergroup';
     const seatCap: 2 | 4 = isGroup ? 4 : 2;
 
-    const classicCode = buildEncodedRoomCode('CLASSIC', seatCap);
     const quickCode = buildEncodedRoomCode('QUICK', seatCap);
-    const hasPublicBanner = config.appUrl.startsWith('https://');
-    const bannerUrl = hasPublicBanner ? `${config.appUrl}${BANNER_ASSET_PATH}` : '';
+    const classicCode = buildEncodedRoomCode('CLASSIC', seatCap);
 
-    roomManager.createOrReserveRoom({
-      roomId: classicCode,
-      mode: 'CLASSIC',
-      maxPlayers: seatCap,
-      isPhotoCard: hasPublicBanner,
-    });
+    const hasPublicBanner = config.appUrl.startsWith('https://');
+    const bannerUrl = hasPublicBanner ? `${config.appUrl}${BANNER_ASSET_PATH}` : undefined;
+    const linkPreviewOptions = buildBannerPreviewOptions(config);
+
     roomManager.createOrReserveRoom({
       roomId: quickCode,
       mode: 'QUICK',
       maxPlayers: seatCap,
-      isPhotoCard: hasPublicBanner,
+      isPhotoCard: false,
+    });
+    roomManager.createOrReserveRoom({
+      roomId: classicCode,
+      mode: 'CLASSIC',
+      maxPlayers: seatCap,
+      isPhotoCard: false,
     });
 
-    const classicJoinUrl = buildMiniAppJoinUrl(config, classicCode);
     const quickJoinUrl = buildMiniAppJoinUrl(config, quickCode);
+    const classicJoinUrl = buildMiniAppJoinUrl(config, classicCode);
 
-    const classicCaption = buildChallengeCaptionHtml(senderName, 'CLASSIC', seatCap);
-    const quickCaption = buildChallengeCaptionHtml(senderName, 'QUICK', seatCap);
+    const quickHtml = buildChallengeCaptionHtml(senderName, 'QUICK', seatCap);
+    const classicHtml = buildChallengeCaptionHtml(senderName, 'CLASSIC', seatCap);
 
-    const results = hasPublicBanner
-      ? [
-          {
-            type: 'photo',
-            id: `p_${classicCode}`,
-            photo_url: bannerUrl,
-            thumbnail_url: bannerUrl,
-            photo_width: 1280,
-            photo_height: 720,
-            title: `Ludo Arena — Classic (${seatCap} Players)`,
-            description: 'Roll 6 to deploy · Safe stars · First to 4 Home wins',
-            caption: classicCaption,
-            parse_mode: 'HTML',
-            reply_markup: {
-              inline_keyboard: [[{ text: '🕹 Join the game', url: classicJoinUrl }]],
-            },
-          },
-          {
-            type: 'photo',
-            id: `p_${quickCode}`,
-            photo_url: bannerUrl,
-            thumbnail_url: bannerUrl,
-            photo_width: 1280,
-            photo_height: 720,
-            title: `Ludo Arena — Quick Match (${seatCap} Players)`,
-            description: '1 token starts deployed · Fast first-to-2 Home wins',
-            caption: quickCaption,
-            parse_mode: 'HTML',
-            reply_markup: {
-              inline_keyboard: [[{ text: '🕹 Join the game', url: quickJoinUrl }]],
-            },
-          },
-        ]
-      : [
-          {
-            type: 'article',
-            id: `a_${classicCode}`,
-            title: `Ludo Arena — Classic (${seatCap} Players)`,
-            description: 'Roll 6 to deploy · Safe stars · First to 4 Home wins',
-            input_message_content: {
-              message_text: classicCaption,
-              parse_mode: 'HTML',
-            },
-            reply_markup: {
-              inline_keyboard: [[{ text: '🕹 Join the game', url: classicJoinUrl }]],
-            },
-          },
-          {
-            type: 'article',
-            id: `a_${quickCode}`,
-            title: `Ludo Arena — Quick Match (${seatCap} Players)`,
-            description: '1 token starts deployed · Fast first-to-2 Home wins',
-            input_message_content: {
-              message_text: quickCaption,
-              parse_mode: 'HTML',
-            },
-            reply_markup: {
-              inline_keyboard: [[{ text: '🕹 Join the game', url: quickJoinUrl }]],
-            },
-          },
-        ];
+    const results = [
+      {
+        type: 'article',
+        id: `a_${quickCode}`,
+        title: `Ludo Arena — Quick (${seatCap} Players)`,
+        description: `Play Ludo Arena with up to ${seatCap} players! 1 token starts out · First to 2 Home wins.`,
+        ...(bannerUrl
+          ? { thumbnail_url: bannerUrl, thumbnail_width: 512, thumbnail_height: 512 }
+          : {}),
+        input_message_content: {
+          message_text: quickHtml,
+          parse_mode: 'HTML',
+          ...(linkPreviewOptions ? { link_preview_options: linkPreviewOptions } : {}),
+        },
+        reply_markup: {
+          inline_keyboard: [[{ text: '🕹 Join the game', url: quickJoinUrl }]],
+        },
+      },
+      {
+        type: 'article',
+        id: `a_${classicCode}`,
+        title: `Ludo Arena — Classic (${seatCap} Players)`,
+        description: `Classic ${seatCap}-player Ludo! Roll 6 to deploy · Safe stars · First to 4 Home wins.`,
+        ...(bannerUrl
+          ? { thumbnail_url: bannerUrl, thumbnail_width: 512, thumbnail_height: 512 }
+          : {}),
+        input_message_content: {
+          message_text: classicHtml,
+          parse_mode: 'HTML',
+          ...(linkPreviewOptions ? { link_preview_options: linkPreviewOptions } : {}),
+        },
+        reply_markup: {
+          inline_keyboard: [[{ text: '🕹 Join the game', url: classicJoinUrl }]],
+        },
+      },
+    ];
 
     await callTelegramApi(config.botToken, 'answerInlineQuery', {
       inline_query_id: queryId,

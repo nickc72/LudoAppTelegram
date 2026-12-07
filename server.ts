@@ -119,6 +119,22 @@ async function startServer(): Promise<void> {
 
   // --- REST API Routes ---
 
+  app.get('/ludo-banner.jpg', (_req, res) => {
+    const candidates = [
+      path.resolve(__dirname, 'public', 'ludo-banner.jpg'),
+      path.resolve(__dirname, 'dist', 'ludo-banner.jpg'),
+      path.resolve(__dirname, 'src', 'assets', 'images', 'ludo_challenge_banner_1796661678547.jpg'),
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (!found) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(found);
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
@@ -449,6 +465,18 @@ async function startServer(): Promise<void> {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Ludo Arena server listening on http://0.0.0.0:${PORT}`);
+
+    // Automatically sync Telegram webhook on boot when public HTTPS APP_URL & bot token are configured
+    const bootConfig = getTelegramConfig();
+    if (bootConfig.botToken && bootConfig.appUrl.startsWith('https://')) {
+      void registerTelegramWebhook(bootConfig).then((res) => {
+        if (res.ok) {
+          console.log(`Telegram webhook registered: ${res.webhookUrl}`);
+        } else {
+          console.warn(`Telegram webhook auto-registration failed: ${res.description}`);
+        }
+      });
+    }
   });
 }
 

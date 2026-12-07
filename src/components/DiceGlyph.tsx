@@ -92,7 +92,10 @@ function DieFaceSvg({
 }
 
 /**
- * Real 6-faced 3D CSS Cube Die with smooth physics ease-out deceleration & toss arc.
+ * Hybrid 3D Cube / Crisp Resting Die:
+ * - Renders a smooth 6-faced 3D CSS cube with toss arc while actively rolling (1.15s).
+ * - Hands off seamlessly to an identical flat crisp die face at rest so browser
+ *   preserve-3d flattening or backface culling can NEVER make a die vanish.
  */
 export function DiceGlyph({
   value,
@@ -105,12 +108,9 @@ export function DiceGlyph({
   const half = px / 2;
   const radius = size === 'lg' ? 12 : size === 'md' ? 9 : 7;
 
-  const initialTarget =
-    rollKey > 0 ? { rx: -24, ry: 28 } : value ? FACE_ROTATIONS[value] : { rx: -18, ry: 24 };
-  const [rotation, setRotation] = useState<{ rx: number; ry: number }>(initialTarget);
+  const [rotation, setRotation] = useState<{ rx: number; ry: number }>({ rx: -24, ry: 28 });
   const [isTossing, setIsTossing] = useState(false);
 
-  const turnsRef = useRef({ x: 0, y: 0 });
   const prevRollKeyRef = useRef<number>(0);
   const tossTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -121,58 +121,69 @@ export function DiceGlyph({
   }, []);
 
   useEffect(() => {
-    if (!value) {
-      setRotation({ rx: -18, ry: 24 });
+    if (!value || rollKey <= 0 || rollKey === prevRollKeyRef.current) {
       return;
     }
 
+    prevRollKeyRef.current = rollKey;
     const base = FACE_ROTATIONS[value] ?? FACE_ROTATIONS[1];
 
-    if (rollKey > 0 && rollKey !== prevRollKeyRef.current) {
-      prevRollKeyRef.current = rollKey;
-      // Gentle, readable 1-turn tumble with alternating Y axis so every face glides smoothly into place
-      turnsRef.current.x += 1;
-      turnsRef.current.y += 1;
+    // Start from a fresh slight tilt, then smoothly tumble 1 full revolution onto the exact face
+    setRotation({ rx: -24, ry: 28 });
+    setIsTossing(true);
 
-      setIsTossing(true);
-      if (tossTimerRef.current) clearTimeout(tossTimerRef.current);
-      tossTimerRef.current = setTimeout(() => {
-        setIsTossing(false);
-        tossTimerRef.current = null;
-      }, 1160);
+    if (tossTimerRef.current) clearTimeout(tossTimerRef.current);
+    tossTimerRef.current = setTimeout(() => {
+      setIsTossing(false);
+      tossTimerRef.current = null;
+    }, 1180);
 
-      // Wait two frames so CSS registers initial angle on fresh mount before transitioning
-      let innerRaf = 0;
-      const outerRaf = requestAnimationFrame(() => {
-        innerRaf = requestAnimationFrame(() => {
-          setRotation({
-            rx: turnsRef.current.x * 360 + base.rx,
-            ry: turnsRef.current.y * 360 + base.ry,
-          });
+    let innerRaf = 0;
+    const outerRaf = requestAnimationFrame(() => {
+      innerRaf = requestAnimationFrame(() => {
+        setRotation({
+          rx: 360 + base.rx,
+          ry: 360 + base.ry,
         });
       });
-      return () => {
-        cancelAnimationFrame(outerRaf);
-        if (innerRaf) cancelAnimationFrame(innerRaf);
-      };
-    }
-
-    // Static face update without roll animation
-    setRotation({
-      rx: turnsRef.current.x * 360 + base.rx,
-      ry: turnsRef.current.y * 360 + base.ry,
     });
+
+    return () => {
+      cancelAnimationFrame(outerRaf);
+      if (innerRaf) cancelAnimationFrame(innerRaf);
+    };
   }, [value, rollKey]);
 
+  const show3DCube = isTossing || preRolling;
+
   const faceStyleBase = {
-    position: 'absolute' as const,
-    inset: 0,
     borderRadius: `${radius}px`,
-    backfaceVisibility: 'hidden' as const,
-    WebkitBackfaceVisibility: 'hidden' as const,
-    border: `1.5px solid ${value ? accentHex : 'rgba(148,163,184,0.35)'}`,
+    border: `1.5px solid ${value ? accentHex : 'rgba(148,163,184,0.4)'}`,
     boxShadow: 'inset 0 2px 4px rgba(255,255,255,0.92), inset 0 -3px 6px rgba(15,23,42,0.14)',
   };
+
+  if (!show3DCube) {
+    return (
+      <div
+        className="relative flex shrink-0 items-center justify-center"
+        style={{ width: `${px + 6}px`, height: `${px + 6}px` }}
+      >
+        {size === 'lg' && (
+          <div className="pointer-events-none absolute -bottom-2 h-3 w-[78%] rounded-full bg-black/45 blur-[4px]" />
+        )}
+        <div
+          className="flex items-center justify-center bg-gradient-to-br from-white via-slate-50 to-slate-200 shadow-[0_4px_12px_rgba(0,0,0,0.35)]"
+          style={{
+            width: `${px}px`,
+            height: `${px}px`,
+            ...faceStyleBase,
+          }}
+        >
+          <DieFaceSvg face={value ?? 1} accentHex={accentHex} neutral={value === null} />
+        </div>
+      </div>
+    );
+  }
 
   const faces: Array<{ num: number; transform: string; neutral?: boolean }> = [
     { num: 1, transform: `rotateY(0deg) translateZ(${half}px)`, neutral: value === null },
@@ -192,7 +203,6 @@ export function DiceGlyph({
         perspective: `${px * 6}px`,
       }}
     >
-      {/* Dynamic ground shadow that softens during the smooth toss arc */}
       {size === 'lg' && (
         <div
           className={`pointer-events-none absolute -bottom-2 h-3 w-[78%] rounded-full bg-black/50 blur-[4px] ${
@@ -201,7 +211,6 @@ export function DiceGlyph({
         />
       )}
 
-      {/* Vertical toss-and-cushion arc wrapper */}
       <div
         className={isTossing ? 'animate-dice-toss' : ''}
         style={{
@@ -210,7 +219,6 @@ export function DiceGlyph({
           transformStyle: 'preserve-3d',
         }}
       >
-        {/* 3D Rotating Cube */}
         <div
           className={preRolling && !isTossing ? 'animate-dice-prespin' : ''}
           style={{
@@ -221,7 +229,7 @@ export function DiceGlyph({
             transform: `rotateX(${rotation.rx}deg) rotateY(${rotation.ry}deg)`,
             transition: isTossing
               ? 'transform 1150ms cubic-bezier(0.14, 0.9, 0.22, 1)'
-              : 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)',
+              : 'none',
             willChange: 'transform',
           }}
         >
@@ -230,6 +238,10 @@ export function DiceGlyph({
               key={f.num}
               className="flex items-center justify-center bg-gradient-to-br from-white via-slate-50 to-slate-200"
               style={{
+                position: 'absolute',
+                inset: 0,
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
                 ...faceStyleBase,
                 transform: f.transform,
               }}

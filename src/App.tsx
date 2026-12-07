@@ -317,10 +317,14 @@ export default function App() {
     if (!room || isRolling) return;
     setIsRolling(true);
     triggerHaptic('medium');
+    const safetyTimer = setTimeout(() => {
+      setIsRolling(false);
+    }, 2500);
     socketRef.current?.emit(
       'game:roll',
       { roomId: room.roomId },
       (res: { ok: boolean; error?: string }) => {
+        clearTimeout(safetyTimer);
         if (!res.ok) {
           setIsRolling(false);
           if (res.error) showToast(res.error);

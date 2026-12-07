@@ -21,7 +21,7 @@ interface PreviewCompanionProps {
   onRegisterWebhook: () => Promise<{ ok: boolean; description?: string; webhookUrl?: string }>;
 }
 
-const BANNER_URL = '/src/assets/images/ludo_challenge_banner_1796661678547.jpg';
+const BANNER_URL = '/ludo-banner.jpg';
 
 export function PreviewCompanion({
   room,

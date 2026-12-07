@@ -178,17 +178,26 @@ function LudoPawnGlyph({
         transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
-      {/* Clean opacity-pulsed selection halo (no SVG transform-origin scaling bug!) */}
+      {/* Crisp high-contrast pulsing selection halo */}
       {isValidMove && (
-        <circle
-          cx={0}
-          cy={0.1}
-          r={0.5}
-          fill={`${meta.hex}33`}
-          stroke={meta.hex}
-          strokeWidth={0.095}
-          className="animate-token-halo"
-        />
+        <g className="animate-token-halo">
+          <circle
+            cx={0}
+            cy={0.05}
+            r={0.56}
+            fill={`${meta.hex}36`}
+            stroke="#FFFFFF"
+            strokeWidth={0.12}
+          />
+          <circle
+            cx={0}
+            cy={0.05}
+            r={0.46}
+            fill="none"
+            stroke={meta.hex}
+            strokeWidth={0.08}
+          />
+        </g>
       )}
 
       {/* Soft tabletop ground shadow */}
@@ -269,12 +278,12 @@ function PlayerCornerDock({
 
   return (
     <div
-      className={`flex h-14 min-w-0 flex-1 items-center gap-2 rounded-2xl border px-2.5 transition-all duration-150 ${
+      className={`flex h-14 min-w-0 flex-1 items-center gap-2 rounded-2xl border px-2.5 transition-colors duration-150 ${
         align === 'right' ? 'flex-row-reverse text-right' : ''
       } ${
         isActive
           ? 'bg-[#19223B] shadow-[0_6px_20px_rgba(0,0,0,0.45)]'
-          : 'border-white/8 bg-[#121728]/85 opacity-80'
+          : 'border-white/8 bg-[#121728]'
       }`}
       style={isActive ? { borderColor: meta.hex } : undefined}
     >
@@ -362,19 +371,48 @@ export function LudoBoard({
   const [rollKeyByPlayer, setRollKeyByPlayer] = useState<Record<string, number>>({});
   const [activeRoll, setActiveRoll] = useState<CenterDiceRoll | null>(null);
 
-  // Step-by-step square-by-square hop animation
+  // Step-by-step square-by-square hop animation (managed strictly via refs so hopAnim NEVER gets stuck!)
   const [hopAnim, setHopAnim] = useState<ActiveHopState | null>(null);
   const lastAnimSeqRef = useRef<number>(0);
   const landTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hopMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hopSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Clean up timers on unmount
+  const clearHopTimers = () => {
+    if (hopMoveTimerRef.current) {
+      clearTimeout(hopMoveTimerRef.current);
+      hopMoveTimerRef.current = null;
+    }
+    if (hopSettleTimerRef.current) {
+      clearTimeout(hopSettleTimerRef.current);
+      hopSettleTimerRef.current = null;
+    }
+  };
+
+  // Clean up all timers on unmount
   useEffect(() => {
     return () => {
       if (landTimerRef.current) clearTimeout(landTimerRef.current);
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+      clearHopTimers();
     };
   }, []);
+
+  // Safety guard: whenever turn switches back to AWAIT_ROLL for me, ensure no stale roll overlay blocks TAP TO ROLL
+  useEffect(() => {
+    if (isMyTurn && room.turnPhase === 'AWAIT_ROLL' && activeRoll && activeRoll.actorId !== myUserId) {
+      if (landTimerRef.current) {
+        clearTimeout(landTimerRef.current);
+        landTimerRef.current = null;
+      }
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = null;
+      }
+      setActiveRoll(null);
+    }
+  }, [isMyTurn, room.turnPhase, activeRoll, myUserId]);
 
   // React to server dice rolls & pawn moves
   useEffect(() => {
@@ -382,13 +420,17 @@ export function LudoBoard({
     if (!act || act.seq <= lastAnimSeqRef.current) return;
     lastAnimSeqRef.current = act.seq;
 
-    // 1. Smooth 760ms 3D Cube Dice Roll for ANY player (you, friend, or bot!)
+    // 1. Smooth 1.15s 3D Cube Dice Roll for ANY player (you, friend, or bot!)
     if (
       (act.type === 'ROLLED' || act.type === 'NO_MOVES' || act.type === 'TRIPLE_SIX_FORFEIT') &&
       act.actorId &&
       act.actorColor &&
       typeof act.dice === 'number'
     ) {
+      // Immediately clear any in-progress hop so it can NEVER lock out the new turn!
+      clearHopTimers();
+      setHopAnim(null);
+
       if (landTimerRef.current) clearTimeout(landTimerRef.current);
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
 
@@ -405,7 +447,6 @@ export function LudoBoard({
               ? 'Bonus roll!'
               : undefined;
 
-      // Immediately update target value + increment rollKey so both corner & center 3D cubes spin smoothly
       setLastDiceByPlayer((prev) => ({ ...prev, [actorId]: rolledVal }));
       setRollKeyByPlayer((prev) => ({ ...prev, [actorId]: act.seq }));
       setActiveRoll({
@@ -448,6 +489,7 @@ export function LudoBoard({
         bannerTimerRef.current = null;
       }
       setActiveRoll(null);
+      clearHopTimers();
 
       const steps: number[] = [];
       if (act.fromProgress === -1 && act.toProgress === 0) {
@@ -458,60 +500,58 @@ export function LudoBoard({
         }
       }
 
-      if (steps.length === 0) return;
+      if (steps.length === 0) {
+        setHopAnim(null);
+        return;
+      }
 
       let stepIndex = 0;
-      let cancelled = false;
-      let moveTimerId: ReturnType<typeof setTimeout> | undefined;
-      let settleTimerId: ReturnType<typeof setTimeout> | undefined;
+      const actorId = act.actorId;
+      const tokenId = act.tokenId;
 
       const runNextStep = () => {
-        if (cancelled) return;
         const nextProgress = steps[stepIndex];
-        // Lift & glide smoothly into the next square
         setHopAnim({
-          playerId: act.actorId!,
-          tokenId: act.tokenId!,
+          playerId: actorId,
+          tokenId,
           progress: nextProgress,
           hopping: true,
         });
         soundFx.playTokenHop();
 
-        // Cushion softly down onto the square midway through the beat
-        settleTimerId = setTimeout(() => {
-          if (cancelled) return;
-          setHopAnim({
-            playerId: act.actorId!,
-            tokenId: act.tokenId!,
-            progress: nextProgress,
-            hopping: false,
-          });
+        hopSettleTimerRef.current = setTimeout(() => {
+          setHopAnim((curr) =>
+            curr && curr.playerId === actorId && curr.tokenId === tokenId
+              ? { ...curr, hopping: false }
+              : curr,
+          );
+          hopSettleTimerRef.current = null;
         }, 145);
 
         stepIndex += 1;
         if (stepIndex < steps.length) {
-          moveTimerId = setTimeout(runNextStep, 265);
+          hopMoveTimerRef.current = setTimeout(runNextStep, 265);
         } else {
-          moveTimerId = setTimeout(() => {
-            if (!cancelled) setHopAnim(null);
+          hopMoveTimerRef.current = setTimeout(() => {
+            setHopAnim(null);
+            hopMoveTimerRef.current = null;
           }, 270);
         }
       };
 
       setHopAnim({
-        playerId: act.actorId,
-        tokenId: act.tokenId,
+        playerId: actorId,
+        tokenId,
         progress: act.fromProgress,
         hopping: false,
       });
-      moveTimerId = setTimeout(runNextStep, 45);
-
-      return () => {
-        cancelled = true;
-        if (moveTimerId) clearTimeout(moveTimerId);
-        if (settleTimerId) clearTimeout(settleTimerId);
-      };
+      hopMoveTimerRef.current = setTimeout(runNextStep, 45);
+      return;
     }
+
+    // Any other state transition (TURN_TIMEOUT, MATCH_STARTED, etc.): guarantee animations clear cleanly
+    clearHopTimers();
+    setHopAnim(null);
   }, [room.lastAction, myUserId]);
 
   const bySeat = (seatIndex: number) => room.players.find((p) => p.seatIndex === seatIndex);
@@ -524,7 +564,10 @@ export function LudoBoard({
     return lastDiceByPlayer[player.id] ?? null;
   };
 
-  const isDiceStillSpinning = Boolean(activeRoll && !activeRoll.landed);
+  // Only suppress glow while MY own roll is still mid-spin; pawns remain 100% selectable once landed (and never locked by hopAnim!)
+  const isMyDiceSpinning = Boolean(
+    activeRoll && activeRoll.actorId === myUserId && !activeRoll.landed,
+  );
 
   const rawTokens: PositionedToken[] = [];
   for (const player of room.players) {
@@ -535,8 +578,7 @@ export function LudoBoard({
       const center = getTokenBoardCenter(player.color, token.id, visualProgress);
 
       const isValidMove =
-        !hopAnim &&
-        !isDiceStillSpinning &&
+        !isMyDiceSpinning &&
         isMyTurn &&
         isThisActive &&
         room.turnPhase === 'AWAIT_MOVE' &&
@@ -800,7 +842,7 @@ export function LudoBoard({
             <button
               type="button"
               onClick={onRoll}
-              className="pointer-events-auto flex flex-col items-center gap-2 rounded-2xl border border-white/25 bg-[#0D1324]/92 px-5 py-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.75)] backdrop-blur-md transition-transform duration-150 hover:scale-105 active:scale-95"
+              className="pointer-events-auto flex flex-col items-center gap-2 rounded-2xl border border-white/25 bg-[#0E1529] px-5 py-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.75)] transition-transform duration-150 hover:scale-105 active:scale-95"
             >
               <DiceGlyph
                 value={getPlayerDisplayedDice(activePlayer)}
@@ -819,7 +861,7 @@ export function LudoBoard({
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <div
               key={activeRoll ? `roll_${activeRoll.seq}` : 'preroll'}
-              className="animate-dice-pop flex min-w-[144px] flex-col items-center gap-3 rounded-2xl border bg-[#0D1324]/94 px-5 py-4 shadow-[0_18px_48px_rgba(0,0,0,0.82)] backdrop-blur-md"
+              className="animate-dice-pop flex min-w-[144px] flex-col items-center gap-3 rounded-2xl border bg-[#0E1529] px-5 py-4 shadow-[0_18px_48px_rgba(0,0,0,0.82)]"
               style={{
                 borderColor: activeRoll
                   ? FACTION_META[activeRoll.color].hex
