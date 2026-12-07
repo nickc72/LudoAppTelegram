@@ -64,7 +64,8 @@ export function PreviewCompanion({
 
   const hostPlayer = room?.players.find((p) => p.id === room.hostId) ?? room?.players[0];
   const challengerName = hostPlayer?.name ?? playerName;
-  const latestActivity = room?.activityLog[room.activityLog.length - 1] ?? `${playerName} opened Ludo Arena.`;
+  const latestActivity =
+    room?.activityLog[room.activityLog.length - 1] ?? 'Waiting for players to join...';
 
   return (
     <aside className="flex w-full flex-col gap-5">
@@ -77,7 +78,7 @@ export function PreviewCompanion({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-xl bg-[#121728] p-1 border border-white/8">
+        <div className="flex items-center gap-1 rounded-xl border border-white/8 bg-[#121728] p-1">
           <button
             type="button"
             onClick={() => setActiveTab('chat')}
@@ -103,15 +104,14 @@ export function PreviewCompanion({
 
       {activeTab === 'chat' ? (
         <div className="flex flex-col gap-5">
-          {/* Simulated Telegram Group Chat Bubble (mirrors Matcho screenshot right panel) */}
+          {/* Simulated Telegram Group Chat Bubble (matches Matcho photo card) */}
           <div className="rounded-3xl border border-white/8 bg-[#0E1621] p-5">
             <div className="mb-3 flex items-center justify-between text-xs text-slate-400">
-              <span>Telegram Group Preview</span>
+              <span>Telegram Chat Preview</span>
               <span className="font-mono">via @{botStatus.botUsername}</span>
             </div>
 
             <div className="ml-auto max-w-[400px]">
-              {/* Telegram Message Bubble */}
               <div className="overflow-hidden rounded-2xl rounded-br-md bg-[#2B5278]/90 p-2.5 text-slate-100 shadow-lg">
                 <div className="mb-2 px-1 text-xs font-semibold text-sky-300">
                   via @{botStatus.botUsername}
@@ -137,17 +137,16 @@ export function PreviewCompanion({
 
                 {/* Live Challenge Message Text */}
                 <div className="mt-2.5 px-1 text-sm leading-snug text-slate-50">
-                  <span className="font-semibold">{challengerName}</span> challenges you to play{' '}
+                  <span className="font-semibold">{challengerName}</span> started a new game of{' '}
                   <span className="font-semibold">Ludo Arena</span>
-                  {room ? ` (${room.mode === 'QUICK' ? 'Quick' : 'Classic'})` : ''}
                 </div>
 
                 {/* Live-Edited Telegram Quote Box */}
                 <div className="mt-2 rounded-lg bg-black/25 px-3 py-2 text-xs text-sky-100">
                   <div className="font-medium">{latestActivity}</div>
                   {room && (
-                    <div className="mt-0.5 text-[11px] text-sky-200/80 font-mono tabular-nums">
-                      Room {room.roomId} · {room.players.length}/{room.maxPlayers} players
+                    <div className="mt-0.5 font-mono text-[11px] tabular-nums text-sky-200/80">
+                      {room.players.length} / {room.maxPlayers} seats · First-come, first-served
                     </div>
                   )}
                 </div>
@@ -163,12 +162,12 @@ export function PreviewCompanion({
                     className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#243242] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#2E4054]"
                   >
                     <Gamepad2 className="h-4 w-4 text-sky-300" />
-                    <span>Join the game (New Tab)</span>
+                    <span>Join the game</span>
                     <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
                   </a>
                 ) : (
                   <div className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#243242]/60 px-4 text-xs text-slate-300">
-                    Create a room on the left to activate the live join button
+                    Start a match on the left or launch via @{botStatus.botUsername} in Telegram
                   </div>
                 )}
               </div>
@@ -177,7 +176,6 @@ export function PreviewCompanion({
 
           {/* Multi-Tab Real Multiplayer Controls */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {/* Tab Identity Editor */}
             <form
               onSubmit={handleSaveName}
               className="rounded-2xl border border-white/8 bg-[#121728] p-4"
@@ -207,11 +205,10 @@ export function PreviewCompanion({
               </div>
             </form>
 
-            {/* Test 2-4 Players Live */}
             <div className="rounded-2xl border border-white/8 bg-[#121728] p-4">
-              <div className="text-xs font-semibold text-slate-300">Test 2–4 Human Players Live</div>
+              <div className="text-xs font-semibold text-slate-300">Test First-Come, First-Served</div>
               <p className="mt-0.5 text-xs text-slate-400">
-                Each browser tab gets its own unique seat over Socket.IO. Open the invite link in another tab to play right now.
+                Click Join the game above (or copy the link) in another tab. Once all seats fill, the match auto-starts.
               </p>
               <div className="mt-3 flex items-center gap-2">
                 <button
@@ -221,14 +218,13 @@ export function PreviewCompanion({
                   className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-blue-500 disabled:opacity-45"
                 >
                   {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copied ? 'Invite Copied' : 'Copy Invite Link'}
+                  {copied ? 'Link Copied' : 'Copy Game Link'}
                 </button>
               </div>
             </div>
           </div>
         </div>
       ) : (
-        /* Tab 2: Concrete @BotFather Deployment Guide */
         <div className="flex flex-col gap-4 rounded-3xl border border-white/8 bg-[#121728] p-5">
           <div className="flex items-center justify-between gap-3 border-b border-white/8 pb-3">
             <div>
@@ -237,29 +233,28 @@ export function PreviewCompanion({
                 Follow these 4 steps in @BotFather to launch Ludo Arena inside any Telegram chat.
               </p>
             </div>
-            <div className="text-right text-xs font-mono text-slate-300">
+            <div className="text-right font-mono text-xs text-slate-300">
               {botStatus.botConfigured ? 'Bot Token Ready' : 'Token Not Set'}
             </div>
           </div>
 
-          <ol className="flex flex-col gap-3.5 text-xs text-slate-300 leading-relaxed">
+          <ol className="flex flex-col gap-3.5 text-xs leading-relaxed text-slate-300">
             <li className="rounded-2xl bg-[#0B0E18]/80 p-3.5">
               <div className="font-semibold text-white">01. Create Bot & Enable Inline Mode</div>
               <p className="mt-1 text-slate-400">
-                Open <span className="font-mono text-slate-200">@BotFather</span> in Telegram, run{' '}
+                Open <span className="font-mono text-slate-200">@BotFather</span>, run{' '}
                 <span className="font-mono text-slate-200">/newbot</span>, then run{' '}
                 <span className="font-mono text-slate-200">/setinline</span> and{' '}
                 <span className="font-mono text-slate-200">/setinlinefeedback</span> (set to{' '}
-                <span className="font-mono text-slate-200">100%</span>) so the server can live-update chat cards as friends join.
+                <span className="font-mono text-slate-200">Enabled</span>).
               </p>
             </li>
 
             <li className="rounded-2xl bg-[#0B0E18]/80 p-3.5">
-              <div className="font-semibold text-white">02. Register Direct Link Mini App</div>
+              <div className="font-semibold text-white">02. Register Direct Link Mini App (No Spaces)</div>
               <p className="mt-1 text-slate-400">
-                In <span className="font-mono text-slate-200">@BotFather</span>, run{' '}
-                <span className="font-mono text-slate-200">/newapp</span>, pick your bot, choose short name{' '}
-                <span className="font-mono text-slate-200">{botStatus.appShortName}</span>, and set the Web App URL to:
+                Run <span className="font-mono text-slate-200">/newapp</span> with a single-word short name (e.g.{' '}
+                <span className="font-mono text-slate-200">play</span> — no spaces) pointing to:
               </p>
               <div className="mt-2 truncate rounded-lg bg-[#141A2E] px-2.5 py-1.5 font-mono text-[11px] text-sky-300">
                 {botStatus.appUrl || window.location.origin}
@@ -269,10 +264,11 @@ export function PreviewCompanion({
             <li className="rounded-2xl bg-[#0B0E18]/80 p-3.5">
               <div className="font-semibold text-white">03. Set Server Environment Secrets</div>
               <p className="mt-1 text-slate-400">
-                Add <span className="font-mono text-slate-200">TELEGRAM_BOT_TOKEN</span>,{' '}
+                Set <span className="font-mono text-slate-200">APP_URL</span>,{' '}
+                <span className="font-mono text-slate-200">TELEGRAM_BOT_TOKEN</span>,{' '}
                 <span className="font-mono text-slate-200">TELEGRAM_BOT_USERNAME</span>,{' '}
-                <span className="font-mono text-slate-200">TELEGRAM_APP_SHORT_NAME</span>, and a random{' '}
-                <span className="font-mono text-slate-200">TELEGRAM_WEBHOOK_SECRET</span> in your deployment secrets.
+                <span className="font-mono text-slate-200">TELEGRAM_APP_SHORT_NAME</span> (must have no spaces), and{' '}
+                <span className="font-mono text-slate-200">TELEGRAM_WEBHOOK_SECRET</span>.
               </p>
             </li>
 

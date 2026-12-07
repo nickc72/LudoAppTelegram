@@ -72,6 +72,11 @@ class SoundEffects {
       this.playTone(n, 0.22, 'triangle', 0.08, idx * 0.1);
     });
   }
+
+  public playEmojiPop(): void {
+    this.playTone(620, 0.06, 'sine', 0.055, 0);
+    this.playTone(880, 0.08, 'sine', 0.05, 0.045);
+  }
 }
 
 export const soundFx = new SoundEffects();

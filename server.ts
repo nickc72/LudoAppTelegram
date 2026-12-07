@@ -8,7 +8,7 @@ import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import {
   LudoRoomManager,
-  generateRoomCode,
+  buildEncodedRoomCode,
   normalizeRoomCode,
   sanitizeDisplayName,
   type UserIdentity,
@@ -105,15 +105,15 @@ async function startServer(): Promise<void> {
     'MATCH_FINISHED',
   ]);
 
-  const roomManager = new LudoRoomManager((snapshot: RoomSnapshot, inlineMessageId?: string) => {
+  const roomManager = new LudoRoomManager((snapshot: RoomSnapshot, meta) => {
     io.to(`room:${snapshot.roomId}`).emit('room:state', snapshot);
 
     if (
-      inlineMessageId &&
+      meta?.inlineMessageId &&
       (!snapshot.lastAction || TELEGRAM_SYNC_ACTIONS.has(snapshot.lastAction.type))
     ) {
       const config = getTelegramConfig();
-      void syncTelegramChallengeCard(snapshot, inlineMessageId, config);
+      void syncTelegramChallengeCard(snapshot, meta, config);
     }
   });
 
@@ -223,7 +223,7 @@ async function startServer(): Promise<void> {
           roomManager.leaveRoom(activeRoomId, socket.id, user.id);
         }
 
-        const code = generateRoomCode();
+        const code = buildEncodedRoomCode(mode, maxPlayers);
         roomManager.createOrReserveRoom({ roomId: code, mode, maxPlayers });
         const joined = roomManager.joinRoom(code, socket.id, user, { mode, maxPlayers });
         if (joined.ok) {
@@ -233,6 +233,47 @@ async function startServer(): Promise<void> {
         } else {
           ack?.({ ok: false, error: joined.error });
         }
+      },
+    );
+
+    socket.on(
+      'room:createBotMatch',
+      (
+        payload: { mode?: unknown; totalPlayers?: unknown },
+        ack?: (res: { ok: boolean; room?: RoomSnapshot; error?: string }) => void,
+      ) => {
+        if (!user) return;
+        const mode: GameMode = payload?.mode === 'QUICK' ? 'QUICK' : 'CLASSIC';
+        const totalPlayers: 2 | 4 = payload?.totalPlayers === 4 ? 4 : 2;
+
+        if (activeRoomId) {
+          socket.leave(`room:${activeRoomId}`);
+          roomManager.leaveRoom(activeRoomId, socket.id, user.id);
+        }
+
+        const res = roomManager.createSoloBotMatch(socket.id, user, { mode, totalPlayers });
+        if (res.ok) {
+          activeRoomId = res.room.roomId;
+          socket.join(`room:${activeRoomId}`);
+          ack?.({ ok: true, room: res.room });
+        } else {
+          ack?.({ ok: false, error: res.error });
+        }
+      },
+    );
+
+    socket.on(
+      'room:addBot',
+      (
+        payload: { roomId?: unknown },
+        ack?: (res: { ok: boolean; room?: RoomSnapshot; error?: string }) => void,
+      ) => {
+        if (!user || !activeRoomId) return;
+        const targetRoom = normalizeRoomCode(
+          typeof payload?.roomId === 'string' ? payload.roomId : activeRoomId,
+        );
+        const res = roomManager.addBotToRoom(targetRoom, user.id);
+        ack?.(res);
       },
     );
 
@@ -349,6 +390,26 @@ async function startServer(): Promise<void> {
         );
         const res = roomManager.rematchRoom(targetRoom, user.id);
         ack?.(res);
+      },
+    );
+
+    socket.on(
+      'room:emoji',
+      (
+        payload: { roomId?: unknown; emoji?: unknown },
+        ack?: (res: { ok: boolean; error?: string }) => void,
+      ) => {
+        if (!user || !activeRoomId) return;
+        const targetRoom = normalizeRoomCode(
+          typeof payload?.roomId === 'string' ? payload.roomId : activeRoomId,
+        );
+        const res = roomManager.createEmojiReaction(targetRoom, user.id, payload?.emoji);
+        if (res.ok) {
+          io.to(`room:${targetRoom}`).emit('room:emoji', res.event);
+          ack?.({ ok: true });
+        } else {
+          ack?.({ ok: false, error: res.error });
+        }
       },
     );
 

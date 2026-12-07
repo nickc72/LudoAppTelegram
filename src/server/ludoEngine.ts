@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import {
+  ALLOWED_EMOJIS,
   COLOR_ORDER,
   SEAT_ASSIGNMENT_ORDER,
   getGlobalTrackIndex,
   isSafeGlobalTrackIndex,
+  type AllowedEmoji,
+  type EmojiReactionEvent,
   type GameMode,
   type LastActionEvent,
   type PlayerState,
@@ -21,20 +24,47 @@ export interface UserIdentity {
 
 interface InternalRoom extends RoomSnapshot {
   inlineMessageId?: string;
+  isPhotoCard?: boolean;
   actionSeq: number;
   socketToPlayerId: Map<string, string>;
+  diceBag: number[];
+  lastEmojiAtByPlayer: Map<string, number>;
   turnTimer?: ReturnType<typeof setTimeout>;
   autoAdvanceTimer?: ReturnType<typeof setTimeout>;
+  autoStartTimer?: ReturnType<typeof setTimeout>;
+  botActionTimer?: ReturnType<typeof setTimeout>;
   lastActivityAt: number;
 }
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const BOT_NAMES = ['Rookie Bot', 'Tactician Bot', 'Grandmaster Bot'];
 const TURN_DURATION_MS = 30_000;
-const AUTO_ADVANCE_DELAY_MS = 1_100;
-const ROOM_IDLE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const AUTO_ADVANCE_DELAY_MS = 2_100;
+const AUTO_START_DELAY_MS = 1_100;
+const BOT_ROLL_DELAY_MS = 1_400;
+const BOT_MOVE_DELAY_MS = 1_750;
+const ROOM_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 
 export function normalizeRoomCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  return raw.toUpperCase().replace(/[^A-Z0-9_]/g, '').slice(0, 12);
+}
+
+export function parseRoomDefaultsFromCode(code: string): {
+  mode: GameMode;
+  maxPlayers: 2 | 3 | 4;
+} {
+  const match = /^([CQ])([234])_[A-Z0-9]{4,8}$/.exec(code);
+  if (match) {
+    const mode: GameMode = match[1] === 'Q' ? 'QUICK' : 'CLASSIC';
+    const maxPlayers = Number(match[2]) as 2 | 3 | 4;
+    return { mode, maxPlayers };
+  }
+  return { mode: 'CLASSIC', maxPlayers: 4 };
+}
+
+export function buildEncodedRoomCode(mode: GameMode, maxPlayers: 2 | 3 | 4): string {
+  const prefix = `${mode === 'QUICK' ? 'Q' : 'C'}${maxPlayers}_`;
+  return `${prefix}${generateRoomCode()}`;
 }
 
 export function sanitizeDisplayName(raw: string): string {
@@ -66,7 +96,6 @@ export function generateRoomCode(): string {
 function createInitialTokens(mode: GameMode): TokenState[] {
   return [0, 1, 2, 3].map((id) => ({
     id,
-    // Quick Mode starts with 1 token pre-deployed on start tile for fast group matches
     progress: mode === 'QUICK' && id === 0 ? 0 : -1,
   }));
 }
@@ -86,12 +115,105 @@ function computeValidTokenIds(player: PlayerState, dice: number): number[] {
   return valid;
 }
 
+/**
+ * Tactical Ludo heuristic for bot opponents:
+ * prioritizes reaching Home, capturing opponents, deploying on 6,
+ * landing on Safe Star tiles, entering Home stretch, and escaping threats.
+ */
+function pickSmartBotToken(room: InternalRoom, bot: PlayerState, dice: number): number {
+  const valid = room.validTokenIds;
+  if (valid.length <= 1) return valid[0] ?? 0;
+
+  let bestTokenId = valid[0];
+  let bestScore = -Infinity;
+
+  for (const tokenId of valid) {
+    const token = bot.tokens.find((t) => t.id === tokenId);
+    if (!token) continue;
+
+    const from = token.progress;
+    const to = from === -1 ? 0 : from + dice;
+    let score = 0;
+
+    // 1. Reaching Home center triangle
+    if (to === 56) score += 1200;
+
+    // 2. Deploying out of Home Yard on a 6
+    if (from === -1 && to === 0) score += 520;
+
+    // 3. Capturing an opponent token on a non-safe shared tile
+    const landingTrackIdx = getGlobalTrackIndex(bot.color, to);
+    if (landingTrackIdx !== null && !isSafeGlobalTrackIndex(landingTrackIdx)) {
+      let capturesAny = false;
+      for (const opp of room.players) {
+        if (opp.id === bot.id) continue;
+        for (const oppTok of opp.tokens) {
+          const oppIdx = getGlobalTrackIndex(opp.color, oppTok.progress);
+          if (oppIdx !== null && oppIdx === landingTrackIdx) {
+            capturesAny = true;
+          }
+        }
+      }
+      if (capturesAny) score += 900;
+    }
+
+    // 4. Landing on a safe Star or Start tile
+    if (landingTrackIdx !== null && isSafeGlobalTrackIndex(landingTrackIdx)) {
+      score += 340;
+    }
+
+    // 5. Entering safe colored Home Column
+    if (from <= 50 && to >= 51 && to < 56) {
+      score += 290;
+    }
+
+    // 6. Check if currently in danger (opponent 1..6 tiles behind on non-safe tile)
+    const currentTrackIdx = getGlobalTrackIndex(bot.color, from);
+    if (currentTrackIdx !== null && !isSafeGlobalTrackIndex(currentTrackIdx)) {
+      for (const opp of room.players) {
+        if (opp.id === bot.id) continue;
+        for (const oppTok of opp.tokens) {
+          const oppIdx = getGlobalTrackIndex(opp.color, oppTok.progress);
+          if (oppIdx === null) continue;
+          const dist = (currentTrackIdx - oppIdx + 52) % 52;
+          if (dist >= 1 && dist <= 6) {
+            score += 200; // Reward escaping immediate capture threat
+          }
+        }
+      }
+    }
+
+    // 7. Slightly penalize leaving a safe tile unless capturing or entering home stretch
+    if (currentTrackIdx !== null && isSafeGlobalTrackIndex(currentTrackIdx) && to <= 50) {
+      score -= 60;
+    }
+
+    // 8. Prefer advancing tokens closer to Home + small tie-breaker
+    score += Math.max(0, to) * 3;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTokenId = tokenId;
+    }
+  }
+
+  return bestTokenId;
+}
+
 export class LudoRoomManager {
   private rooms = new Map<string, InternalRoom>();
-  private onRoomUpdated: (snapshot: RoomSnapshot, inlineMessageId?: string) => void;
+  private onRoomUpdated: (
+    snapshot: RoomSnapshot,
+    meta?: { inlineMessageId?: string; isPhotoCard?: boolean },
+  ) => void;
   private cleanupInterval: ReturnType<typeof setInterval>;
 
-  constructor(onRoomUpdated: (snapshot: RoomSnapshot, inlineMessageId?: string) => void) {
+  constructor(
+    onRoomUpdated: (
+      snapshot: RoomSnapshot,
+      meta?: { inlineMessageId?: string; isPhotoCard?: boolean },
+    ) => void,
+  ) {
     this.onRoomUpdated = onRoomUpdated;
     this.cleanupInterval = setInterval(() => this.pruneExpiredRooms(), 10 * 60 * 1000);
   }
@@ -114,24 +236,36 @@ export class LudoRoomManager {
     mode?: GameMode;
     maxPlayers?: 2 | 3 | 4;
     inlineMessageId?: string;
+    isPhotoCard?: boolean;
   }): RoomSnapshot {
-    let code = options?.roomId ? normalizeRoomCode(options.roomId) : generateRoomCode();
+    const requestedMode: GameMode = options?.mode === 'QUICK' ? 'QUICK' : 'CLASSIC';
+    const requestedMax: 2 | 3 | 4 =
+      options?.maxPlayers === 2 || options?.maxPlayers === 3 || options?.maxPlayers === 4
+        ? options.maxPlayers
+        : 4;
+
+    let code = options?.roomId
+      ? normalizeRoomCode(options.roomId)
+      : buildEncodedRoomCode(requestedMode, requestedMax);
+
     if (!code || code.length < 4) {
-      code = generateRoomCode();
+      code = buildEncodedRoomCode(requestedMode, requestedMax);
     }
+
     const existing = this.rooms.get(code);
     if (existing) {
       if (options?.inlineMessageId) {
         existing.inlineMessageId = options.inlineMessageId;
       }
+      if (typeof options?.isPhotoCard === 'boolean') {
+        existing.isPhotoCard = options.isPhotoCard;
+      }
       return this.toSnapshot(existing);
     }
 
-    const mode: GameMode = options?.mode === 'QUICK' ? 'QUICK' : 'CLASSIC';
-    const maxPlayers: 2 | 3 | 4 =
-      options?.maxPlayers === 2 || options?.maxPlayers === 3 || options?.maxPlayers === 4
-        ? options.maxPlayers
-        : 4;
+    const parsedDefaults = parseRoomDefaultsFromCode(code);
+    const mode = options?.mode ?? parsedDefaults.mode;
+    const maxPlayers = options?.maxPlayers ?? parsedDefaults.maxPlayers;
 
     const now = Date.now();
     const room: InternalRoom = {
@@ -150,11 +284,14 @@ export class LudoRoomManager {
       turnDeadline: null,
       winnerOrder: [],
       lastAction: null,
-      activityLog: ['Room opened — waiting for friends to join.'],
+      activityLog: ['Waiting for players to join...'],
       createdAt: now,
       inlineMessageId: options?.inlineMessageId,
+      isPhotoCard: options?.isPhotoCard,
       actionSeq: 0,
       socketToPlayerId: new Map(),
+      diceBag: [],
+      lastEmojiAtByPlayer: new Map(),
       lastActivityAt: now,
     };
 
@@ -162,12 +299,21 @@ export class LudoRoomManager {
     return this.toSnapshot(room);
   }
 
-  public attachInlineMessage(roomId: string, inlineMessageId: string): RoomSnapshot | null {
+  public attachInlineMessage(
+    roomId: string,
+    inlineMessageId: string,
+    isPhotoCard = true,
+  ): RoomSnapshot | null {
     const code = normalizeRoomCode(roomId);
-    const room = this.rooms.get(code);
-    if (!room) return null;
-    room.inlineMessageId = inlineMessageId;
-    room.lastActivityAt = Date.now();
+    let room = this.rooms.get(code);
+    if (!room) {
+      this.createOrReserveRoom({ roomId: code, inlineMessageId, isPhotoCard });
+      room = this.rooms.get(code)!;
+    } else {
+      room.inlineMessageId = inlineMessageId;
+      room.isPhotoCard = isPhotoCard;
+      room.lastActivityAt = Date.now();
+    }
     return this.toSnapshot(room);
   }
 
@@ -179,22 +325,22 @@ export class LudoRoomManager {
   ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
     const code = normalizeRoomCode(roomId);
     if (!code || code.length < 4) {
-      return { ok: false, error: 'Enter a valid 4 to 8 character room code.' };
+      return { ok: false, error: 'Invalid game invite link.' };
     }
 
     let room = this.rooms.get(code);
     if (!room) {
+      const defaults = parseRoomDefaultsFromCode(code);
       this.createOrReserveRoom({
         roomId: code,
-        mode: defaultOptions?.mode,
-        maxPlayers: defaultOptions?.maxPlayers,
+        mode: defaultOptions?.mode ?? defaults.mode,
+        maxPlayers: defaultOptions?.maxPlayers ?? defaults.maxPlayers,
       });
       room = this.rooms.get(code)!;
     }
 
     room.lastActivityAt = Date.now();
 
-    // Idempotent reconnection check: if user already holds a seat, restore it cleanly
     const existingPlayer = room.players.find((p) => p.id === user.id);
     if (existingPlayer) {
       existingPlayer.connected = true;
@@ -211,17 +357,20 @@ export class LudoRoomManager {
     }
 
     if (room.status !== 'WAITING') {
-      return { ok: false, error: 'This match is already in progress.' };
+      return { ok: false, error: 'This match has already started. Start a new game in your chat!' };
     }
 
     if (room.players.length >= room.maxPlayers) {
-      return { ok: false, error: `Room ${code} is full (${room.maxPlayers}/${room.maxPlayers}).` };
+      return {
+        ok: false,
+        error: `This game is full (${room.maxPlayers}/${room.maxPlayers} seats taken). Start a new game in your chat!`,
+      };
     }
 
     const usedSeats = new Set(room.players.map((p) => p.seatIndex));
     const nextSeat = SEAT_ASSIGNMENT_ORDER.find((seat) => !usedSeats.has(seat));
     if (nextSeat === undefined) {
-      return { ok: false, error: 'No open seats remaining in this room.' };
+      return { ok: false, error: 'No open seats remaining in this game.' };
     }
 
     const newPlayer: PlayerState = {
@@ -235,12 +384,13 @@ export class LudoRoomManager {
       tokens: createInitialTokens(room.mode),
       captures: 0,
       isTelegramUser: user.isTelegramUser,
+      isBot: false,
     };
 
     room.players.push(newPlayer);
     room.socketToPlayerId.set(socketId, user.id);
 
-    if (!room.hostId || !room.players.some((p) => p.id === room.hostId)) {
+    if (!room.hostId || !room.players.some((p) => p.id === room.hostId && !p.isBot)) {
       room.hostId = user.id;
     }
 
@@ -250,11 +400,114 @@ export class LudoRoomManager {
       actorId: newPlayer.id,
       actorName: newPlayer.name,
       actorColor: newPlayer.color,
-      message: `${newPlayer.name} joined the room`,
+      message: `${newPlayer.name} joined the game`,
     });
 
     this.emitState(room);
+
+    if (room.players.length >= room.maxPlayers && room.status === 'WAITING') {
+      if (room.autoStartTimer) clearTimeout(room.autoStartTimer);
+      room.autoStartTimer = setTimeout(() => {
+        if (room.status === 'WAITING' && room.players.length >= 2) {
+          this.startMatch(room.roomId, room.hostId);
+        }
+      }, AUTO_START_DELAY_MS);
+    }
+
     return { ok: true, room: this.toSnapshot(room) };
+  }
+
+  /**
+   * Lets a player instantly launch a solo match against 1 to 3 smart server-side Ludo bots.
+   */
+  public createSoloBotMatch(
+    socketId: string,
+    user: UserIdentity,
+    options: { mode: GameMode; totalPlayers: 2 | 4 },
+  ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const code = buildEncodedRoomCode(options.mode, options.totalPlayers);
+    this.createOrReserveRoom({
+      roomId: code,
+      mode: options.mode,
+      maxPlayers: options.totalPlayers,
+    });
+
+    const joined = this.joinRoom(code, socketId, user, {
+      mode: options.mode,
+      maxPlayers: options.totalPlayers,
+    });
+    if (!joined.ok) return joined;
+
+    const room = this.rooms.get(code)!;
+    const botsNeeded = options.totalPlayers - 1;
+    for (let i = 0; i < botsNeeded; i++) {
+      this.appendBotToRoom(room);
+    }
+
+    return this.startMatch(code, user.id);
+  }
+
+  /**
+   * Lets the host fill an open seat in the waiting room with a bot player.
+   */
+  public addBotToRoom(
+    roomId: string,
+    userId: string,
+  ): { ok: true; room: RoomSnapshot } | { ok: false; error: string } {
+    const room = this.rooms.get(normalizeRoomCode(roomId));
+    if (!room) return { ok: false, error: 'Room not found.' };
+    if (room.hostId !== userId) return { ok: false, error: 'Only the host can add bots.' };
+    if (room.status !== 'WAITING') return { ok: false, error: 'Match has already started.' };
+    if (room.players.length >= room.maxPlayers) {
+      return { ok: false, error: 'All seats are already filled.' };
+    }
+
+    this.appendBotToRoom(room);
+    this.emitState(room);
+
+    if (room.players.length >= room.maxPlayers && room.status === 'WAITING') {
+      if (room.autoStartTimer) clearTimeout(room.autoStartTimer);
+      room.autoStartTimer = setTimeout(() => {
+        if (room.status === 'WAITING' && room.players.length >= 2) {
+          this.startMatch(room.roomId, room.hostId);
+        }
+      }, AUTO_START_DELAY_MS);
+    }
+
+    return { ok: true, room: this.toSnapshot(room) };
+  }
+
+  private appendBotToRoom(room: InternalRoom): void {
+    const usedSeats = new Set(room.players.map((p) => p.seatIndex));
+    const nextSeat = SEAT_ASSIGNMENT_ORDER.find((seat) => !usedSeats.has(seat));
+    if (nextSeat === undefined) return;
+
+    const existingBotCount = room.players.filter((p) => p.isBot).length;
+    const botName = BOT_NAMES[existingBotCount % BOT_NAMES.length];
+    const botId = `bot_${room.roomId}_${nextSeat}`;
+
+    const botPlayer: PlayerState = {
+      id: botId,
+      name: botName,
+      color: COLOR_ORDER[nextSeat],
+      seatIndex: nextSeat,
+      connected: true,
+      tokens: createInitialTokens(room.mode),
+      captures: 0,
+      isTelegramUser: false,
+      isBot: true,
+    };
+
+    room.players.push(botPlayer);
+    room.lastActivityAt = Date.now();
+    this.pushActivity(room, `${botPlayer.name} joined the game.`);
+    this.setAction(room, {
+      type: 'PLAYER_JOINED',
+      actorId: botPlayer.id,
+      actorName: botPlayer.name,
+      actorColor: botPlayer.color,
+      message: `${botPlayer.name} joined the game`,
+    });
   }
 
   public configureRoom(
@@ -299,10 +552,11 @@ export class LudoRoomManager {
     if (room.hostId !== userId) return { ok: false, error: 'Only the host can start the match.' };
     if (room.status !== 'WAITING') return { ok: false, error: 'Match has already started.' };
     if (room.players.length < 2) {
-      return { ok: false, error: 'At least 2 human players are required to start.' };
+      return { ok: false, error: 'At least 2 players are required to start.' };
     }
 
-    // Order players clockwise around the board (0 -> 1 -> 2 -> 3)
+    this.clearTimers(room);
+
     room.players.sort((a, b) => a.seatIndex - b.seatIndex);
     for (const p of room.players) {
       p.tokens = createInitialTokens(room.mode);
@@ -333,6 +587,7 @@ export class LudoRoomManager {
 
     this.scheduleTurnTimer(room);
     this.emitState(room);
+    this.scheduleBotTurnIfNeeded(room);
     return { ok: true, room: this.toSnapshot(room) };
   }
 
@@ -353,7 +608,7 @@ export class LudoRoomManager {
     }
 
     this.clearTimers(room);
-    const dice = crypto.randomInt(1, 7);
+    const dice = this.drawBalancedDie(room);
     room.currentDice = dice;
     room.lastActivityAt = Date.now();
 
@@ -363,7 +618,6 @@ export class LudoRoomManager {
       room.consecutiveSixes = 0;
     }
 
-    // Classic rule: three consecutive 6s forfeit the turn
     if (room.consecutiveSixes >= 3) {
       room.validTokenIds = [];
       room.consecutiveSixes = 0;
@@ -390,7 +644,7 @@ export class LudoRoomManager {
         actorName: activePlayer.name,
         actorColor: activePlayer.color,
         dice,
-        message: `${activePlayer.name} rolled ${dice} — no legal moves`,
+        message: `${activePlayer.name} rolled ${dice} — no moves`,
       });
       this.emitState(room);
       room.autoAdvanceTimer = setTimeout(() => this.advanceTurn(room), AUTO_ADVANCE_DELAY_MS);
@@ -409,7 +663,71 @@ export class LudoRoomManager {
 
     this.scheduleTurnTimer(room);
     this.emitState(room);
+    this.scheduleBotTurnIfNeeded(room);
     return { ok: true, room: this.toSnapshot(room) };
+  }
+
+  public createEmojiReaction(
+    roomId: string,
+    userId: string,
+    rawEmoji: unknown,
+  ): { ok: true; event: EmojiReactionEvent } | { ok: false; error: string } {
+    const room = this.rooms.get(normalizeRoomCode(roomId));
+    if (!room) return { ok: false, error: 'Room not found.' };
+
+    const player = room.players.find((p) => p.id === userId);
+    if (!player) return { ok: false, error: 'Only seated players can send reactions.' };
+
+    if (typeof rawEmoji !== 'string' || !(ALLOWED_EMOJIS as readonly string[]).includes(rawEmoji)) {
+      return { ok: false, error: 'Unsupported emoji reaction.' };
+    }
+
+    const now = Date.now();
+    const lastSent = room.lastEmojiAtByPlayer.get(userId) ?? 0;
+    if (now - lastSent < 900) {
+      return { ok: false, error: 'Wait a moment before sending another emoji.' };
+    }
+
+    room.lastEmojiAtByPlayer.set(userId, now);
+    room.lastActivityAt = now;
+
+    return {
+      ok: true,
+      event: {
+        id: `${now}_${crypto.randomBytes(3).toString('hex')}`,
+        playerId: player.id,
+        playerName: player.name,
+        color: player.color,
+        seatIndex: player.seatIndex,
+        emoji: rawEmoji as AllowedEmoji,
+        timestamp: now,
+      },
+    };
+  }
+
+  private drawBalancedDie(room: InternalRoom): number {
+    if (room.diceBag.length === 0) {
+      const fresh = [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6];
+      for (let i = fresh.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(0, i + 1);
+        const tmp = fresh[i];
+        fresh[i] = fresh[j];
+        fresh[j] = tmp;
+      }
+      room.diceBag = fresh;
+    }
+
+    let pick = room.diceBag.pop()!;
+    // Dampen immediate back-to-back 6 streaks so 6s stay natural and never flood the match
+    if (pick === 6 && room.consecutiveSixes >= 1 && room.diceBag.length > 0) {
+      const nonSixIdx = room.diceBag.findIndex((v) => v !== 6);
+      if (nonSixIdx !== -1 && crypto.randomInt(0, 100) < 65) {
+        const swap = room.diceBag[nonSixIdx];
+        room.diceBag[nonSixIdx] = pick;
+        pick = swap;
+      }
+    }
+    return pick;
   }
 
   public moveToken(
@@ -445,7 +763,6 @@ export class LudoRoomManager {
     let capturedPlayer: PlayerState | null = null;
     let capturedTokenId: number | undefined;
 
-    // Check captures on the shared 52-tile outer ring (non-safe squares only)
     const landingTrackIdx = getGlobalTrackIndex(activePlayer.color, toProgress);
     if (landingTrackIdx !== null && !isSafeGlobalTrackIndex(landingTrackIdx)) {
       for (const opponent of room.players) {
@@ -471,10 +788,8 @@ export class LudoRoomManager {
       room.winnerOrder.push(activePlayer.id);
     }
 
-    // End match once first player finishes (2p) or only 1 player remains unfinished (3p/4p)
     const unfinishedPlayers = room.players.filter((p) => !room.winnerOrder.includes(p.id));
     if (room.winnerOrder.length >= 1 && (room.players.length === 2 || unfinishedPlayers.length <= 1)) {
-      // Append remaining players sorted by finished tokens then total progress
       const remainingSorted = [...unfinishedPlayers].sort((a, b) => {
         const finDiff =
           b.tokens.filter((t) => t.progress === 56).length -
@@ -503,7 +818,7 @@ export class LudoRoomManager {
         tokenId,
         fromProgress,
         toProgress,
-        message: `${champion.name} wins the Ludo match!`,
+        message: `${champion.name} wins!`,
       });
       this.emitState(room);
       return { ok: true, room: this.toSnapshot(room) };
@@ -539,7 +854,7 @@ export class LudoRoomManager {
         toProgress,
         bonusRoll,
         message: playerJustWon
-          ? `${activePlayer.name} finished all tokens!`
+          ? `${activePlayer.name} finished!`
           : `${activePlayer.name} reached Home — bonus roll!`,
       });
     } else {
@@ -554,8 +869,8 @@ export class LudoRoomManager {
         toProgress,
         bonusRoll,
         message: bonusRoll
-          ? `${activePlayer.name} moved and gets a bonus roll`
-          : `${activePlayer.name} moved a token`,
+          ? `${activePlayer.name} rolled 6 — bonus roll!`
+          : `${activePlayer.name} moved`,
       });
     }
 
@@ -565,6 +880,7 @@ export class LudoRoomManager {
       room.currentDice = null;
       this.scheduleTurnTimer(room);
       this.emitState(room);
+      this.scheduleBotTurnIfNeeded(room);
       return { ok: true, room: this.toSnapshot(room) };
     }
 
@@ -596,13 +912,18 @@ export class LudoRoomManager {
       p.captures = 0;
     }
     room.lastActivityAt = Date.now();
-    this.pushActivity(room, 'Room reset for a rematch.');
+    this.pushActivity(room, 'Rematch started!');
+
+    // Immediately start the rematch if >= 2 players are already seated (including bots)
+    if (room.players.length >= 2) {
+      return this.startMatch(room.roomId, room.hostId || userId);
+    }
+
     this.setAction(room, {
       type: 'ROOM_CREATED',
       actorId: userId,
       message: 'Ready for a rematch',
     });
-
     this.emitState(room);
     return { ok: true, room: this.toSnapshot(room) };
   }
@@ -617,11 +938,15 @@ export class LudoRoomManager {
 
     const player = room.players[playerIdx];
     if (room.status === 'WAITING') {
+      if (room.autoStartTimer) {
+        clearTimeout(room.autoStartTimer);
+        room.autoStartTimer = undefined;
+      }
       room.players.splice(playerIdx, 1);
       if (room.hostId === userId) {
-        room.hostId = room.players[0]?.id ?? '';
+        room.hostId = room.players.find((p) => !p.isBot)?.id ?? '';
       }
-      this.pushActivity(room, `${player.name} left the room.`);
+      this.pushActivity(room, `${player.name} left the game.`);
       this.setAction(room, {
         type: 'PLAYER_LEFT',
         actorId: player.id,
@@ -632,6 +957,11 @@ export class LudoRoomManager {
       this.emitState(room);
     } else {
       player.connected = false;
+      // Stop bot timers if no human players remain connected in a bot match
+      const anyHumanConnected = room.players.some((p) => !p.isBot && p.connected);
+      if (!anyHumanConnected) {
+        this.clearTimers(room);
+      }
       this.emitState(room);
     }
   }
@@ -642,15 +972,50 @@ export class LudoRoomManager {
       if (!playerId) continue;
       room.socketToPlayerId.delete(socketId);
 
-      // Check if player still has another open socket in this room
       const stillConnected = Array.from(room.socketToPlayerId.values()).includes(playerId);
       if (!stillConnected) {
         const player = room.players.find((p) => p.id === playerId);
         if (player) {
           player.connected = false;
+          const anyHumanConnected = room.players.some((p) => !p.isBot && p.connected);
+          if (!anyHumanConnected) {
+            this.clearTimers(room);
+          }
           this.emitState(room);
         }
       }
+    }
+  }
+
+  private scheduleBotTurnIfNeeded(room: InternalRoom): void {
+    if (room.status !== 'PLAYING') return;
+    const active = room.players[room.turnIndex];
+    if (!active || !active.isBot) return;
+
+    // Pause bots if all humans disconnected
+    if (!room.players.some((p) => !p.isBot && p.connected)) return;
+
+    if (room.botActionTimer) {
+      clearTimeout(room.botActionTimer);
+    }
+
+    if (room.turnPhase === 'AWAIT_ROLL') {
+      room.botActionTimer = setTimeout(() => {
+        if (room.status !== 'PLAYING') return;
+        const curr = room.players[room.turnIndex];
+        if (curr?.id === active.id && room.turnPhase === 'AWAIT_ROLL') {
+          this.rollDice(room.roomId, active.id);
+        }
+      }, BOT_ROLL_DELAY_MS);
+    } else if (room.turnPhase === 'AWAIT_MOVE' && room.currentDice !== null) {
+      room.botActionTimer = setTimeout(() => {
+        if (room.status !== 'PLAYING') return;
+        const curr = room.players[room.turnIndex];
+        if (curr?.id === active.id && room.turnPhase === 'AWAIT_MOVE' && room.currentDice !== null) {
+          const chosenToken = pickSmartBotToken(room, curr, room.currentDice);
+          this.moveToken(room.roomId, active.id, chosenToken);
+        }
+      }, BOT_MOVE_DELAY_MS);
     }
   }
 
@@ -677,17 +1042,17 @@ export class LudoRoomManager {
 
     this.scheduleTurnTimer(room);
     this.emitState(room);
+    this.scheduleBotTurnIfNeeded(room);
   }
 
   private scheduleTurnTimer(room: InternalRoom): void {
-    this.clearTimers(room);
+    if (room.turnTimer) clearTimeout(room.turnTimer);
     room.turnDeadline = Date.now() + TURN_DURATION_MS;
     room.turnTimer = setTimeout(() => {
       if (room.status !== 'PLAYING') return;
       const active = room.players[room.turnIndex];
       if (!active) return;
 
-      // If waiting for a move and a valid token exists, auto-move the furthest token; otherwise skip turn
       if (room.turnPhase === 'AWAIT_MOVE' && room.validTokenIds.length > 0) {
         const pick = room.validTokenIds[0];
         this.moveToken(room.roomId, active.id, pick);
@@ -713,6 +1078,14 @@ export class LudoRoomManager {
       clearTimeout(room.autoAdvanceTimer);
       room.autoAdvanceTimer = undefined;
     }
+    if (room.autoStartTimer) {
+      clearTimeout(room.autoStartTimer);
+      room.autoStartTimer = undefined;
+    }
+    if (room.botActionTimer) {
+      clearTimeout(room.botActionTimer);
+      room.botActionTimer = undefined;
+    }
   }
 
   private pushActivity(room: InternalRoom, line: string): void {
@@ -732,7 +1105,10 @@ export class LudoRoomManager {
   }
 
   private emitState(room: InternalRoom): void {
-    this.onRoomUpdated(this.toSnapshot(room), room.inlineMessageId);
+    this.onRoomUpdated(this.toSnapshot(room), {
+      inlineMessageId: room.inlineMessageId,
+      isPhotoCard: room.isPhotoCard,
+    });
   }
 
   private toSnapshot(room: InternalRoom): RoomSnapshot {

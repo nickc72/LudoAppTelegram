@@ -19,6 +19,7 @@ export interface PlayerState {
   tokens: TokenState[];
   captures: number;
   isTelegramUser: boolean;
+  isBot?: boolean;
 }
 
 export interface LastActionEvent {
@@ -69,6 +70,19 @@ export interface RoomSnapshot {
   lastAction: LastActionEvent | null;
   activityLog: string[]; // concise recent room events for the live Telegram card
   createdAt: number;
+}
+
+export const ALLOWED_EMOJIS = ['😂', '🔥', '😎', '😱', '👏', '😤'] as const;
+export type AllowedEmoji = (typeof ALLOWED_EMOJIS)[number];
+
+export interface EmojiReactionEvent {
+  id: string;
+  playerId: string;
+  playerName: string;
+  color: PlayerColor;
+  seatIndex: number;
+  emoji: AllowedEmoji;
+  timestamp: number;
 }
 
 export interface GridCoord {
@@ -293,19 +307,19 @@ export const FACTION_META: Record<
   red: {
     label: 'Crimson',
     emblem: '◆',
-    hex: '#EF4444',
-    lightHex: '#FCA5A5',
-    darkHex: '#991B1B',
-    ringClass: 'ring-red-500',
-    bgClass: 'bg-red-500',
-    textClass: 'text-red-400',
+    hex: '#E11D48',
+    lightHex: '#FDA4AF',
+    darkHex: '#9F1239',
+    ringClass: 'ring-rose-500',
+    bgClass: 'bg-rose-600',
+    textClass: 'text-rose-400',
   },
   green: {
     label: 'Emerald',
     emblem: '♣',
-    hex: '#22C55E',
-    lightHex: '#86EFAC',
-    darkHex: '#166534',
+    hex: '#10B981',
+    lightHex: '#6EE7B7',
+    darkHex: '#047857',
     ringClass: 'ring-emerald-500',
     bgClass: 'bg-emerald-500',
     textClass: 'text-emerald-400',
@@ -315,19 +329,19 @@ export const FACTION_META: Record<
     emblem: '★',
     hex: '#F59E0B',
     lightHex: '#FDE68A',
-    darkHex: '#92400E',
+    darkHex: '#B45309',
     ringClass: 'ring-amber-400',
-    bgClass: 'bg-amber-400',
+    bgClass: 'bg-amber-500',
     textClass: 'text-amber-300',
   },
   blue: {
     label: 'Cobalt',
     emblem: '▲',
-    hex: '#3B82F6',
+    hex: '#2563EB',
     lightHex: '#93C5FD',
-    darkHex: '#1E40AF',
+    darkHex: '#1D4ED8',
     ringClass: 'ring-blue-500',
-    bgClass: 'bg-blue-500',
+    bgClass: 'bg-blue-600',
     textClass: 'text-blue-400',
   },
 };

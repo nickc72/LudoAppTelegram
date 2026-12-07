@@ -19,62 +19,188 @@ body {
   overscroll-behavior: none;
 }
 
-@keyframes dice-tumble {
+@keyframes dice-toss-arc {
   0% {
-    transform: rotate(0deg) scale(1);
+    transform: translateY(0) scale(0.92);
   }
-  25% {
-    transform: rotate(-16deg) scale(1.08);
+  28% {
+    transform: translateY(-20px) scale(1.1);
   }
-  50% {
-    transform: rotate(14deg) scale(0.95);
+  68% {
+    transform: translateY(2px) scale(0.97);
   }
-  75% {
-    transform: rotate(-10deg) scale(1.06);
+  84% {
+    transform: translateY(-4px) scale(1.015);
   }
   100% {
-    transform: rotate(0deg) scale(1);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dice-shadow-arc {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  28% {
+    transform: scale(0.62);
+    opacity: 0.22;
+  }
+  68% {
+    transform: scale(1.06);
+    opacity: 0.62;
+  }
+  84% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+}
+
+@keyframes dice-pre-spin {
+  0% {
+    transform: rotateX(0deg) rotateY(0deg);
+  }
+  100% {
+    transform: rotateX(360deg) rotateY(360deg);
+  }
+}
+
+@keyframes dice-pop-in {
+  0% {
+    transform: scale(0.88) translateY(6px);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
   }
 }
 
 @keyframes token-halo {
   0%,
   100% {
-    transform: scale(1);
-    opacity: 0.9;
+    opacity: 0.95;
   }
   50% {
-    transform: scale(1.24);
     opacity: 0.35;
   }
 }
 
-@keyframes token-hop {
-  0%,
-  100% {
-    transform: translateY(0) scale(1);
+@keyframes emoji-float-main {
+  0% {
+    transform: translateY(10px) scale(0.4);
+    opacity: 0;
   }
-  50% {
-    transform: translateY(-6px) scale(1.08);
+  18% {
+    transform: translateY(-6px) scale(1.15);
+    opacity: 1;
+  }
+  32% {
+    transform: translateY(-10px) scale(1);
+    opacity: 1;
+  }
+  78% {
+    transform: translateY(-28px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-48px) scale(0.85);
+    opacity: 0;
   }
 }
 
-.animate-dice-tumble {
-  animation: dice-tumble 0.38s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+@keyframes emoji-spark-left {
+  0% {
+    transform: translate(0, 0) scale(0.4) rotate(0deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-34px, -64px) scale(1.05) rotate(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes emoji-spark-right {
+  0% {
+    transform: translate(0, 0) scale(0.4) rotate(0deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(36px, -58px) scale(1) rotate(22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes emoji-spark-mid {
+  0% {
+    transform: translate(0, 0) scale(0.5) rotate(0deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(6px, -78px) scale(0.85) rotate(-10deg);
+    opacity: 0;
+  }
+}
+
+.animate-dice-toss {
+  animation: dice-toss-arc 1.15s cubic-bezier(0.16, 0.9, 0.28, 1) forwards;
+}
+
+.animate-dice-shadow {
+  animation: dice-shadow-arc 1.15s cubic-bezier(0.16, 0.9, 0.28, 1) forwards;
+}
+
+.animate-dice-prespin {
+  animation: dice-pre-spin 1.25s linear infinite;
+}
+
+.animate-dice-pop {
+  animation: dice-pop-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-token-halo {
-  animation: token-halo 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation: token-halo 1.2s ease-in-out infinite;
 }
 
-.animate-token-hop {
-  animation: token-hop 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+.animate-emoji-main {
+  animation: emoji-float-main 1.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-emoji-spark-left {
+  animation: emoji-spark-left 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-emoji-spark-right {
+  animation: emoji-spark-right 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-emoji-spark-mid {
+  animation: emoji-spark-mid 1.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-dice-tumble,
+  .animate-dice-toss,
+  .animate-dice-shadow,
+  .animate-dice-prespin,
+  .animate-dice-pop,
   .animate-token-halo,
-  .animate-token-hop {
+  .animate-emoji-main,
+  .animate-emoji-spark-left,
+  .animate-emoji-spark-right,
+  .animate-emoji-spark-mid {
     animation: none;
   }
 }

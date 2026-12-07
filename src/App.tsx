@@ -1,7 +1,7 @@
-import { ChevronLeft, Copy, Check } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { DiceControl } from './components/DiceControl.tsx';
+import { EmojiReactionBar } from './components/EmojiReactionBar.tsx';
 import { HomeLauncher } from './components/HomeLauncher.tsx';
 import { LudoBoard } from './components/LudoBoard.tsx';
 import { PreviewCompanion, type TelegramBotStatus } from './components/PreviewCompanion.tsx';
@@ -9,12 +9,13 @@ import { RoomLobby } from './components/RoomLobby.tsx';
 import { VictoryModal } from './components/VictoryModal.tsx';
 import { soundFx } from './lib/soundFx.ts';
 import {
+  buildCleanTelegramDeepLink,
   initTelegramMiniApp,
-  openTelegramInvitePicker,
+  openTelegramChatPicker,
   savePreviewName,
   triggerHaptic,
 } from './lib/telegram.ts';
-import type { GameMode, RoomSnapshot } from './shared/ludoTypes.ts';
+import type { AllowedEmoji, EmojiReactionEvent, GameMode, RoomSnapshot } from './shared/ludoTypes.ts';
 
 interface SessionUser {
   id: string;
@@ -33,15 +34,17 @@ export default function App() {
   });
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isRolling, setIsRolling] = useState(false);
   const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [reactions, setReactions] = useState<EmojiReactionEvent[]>([]);
   const [botStatus, setBotStatus] = useState<TelegramBotStatus>({
     botConfigured: false,
     webhookSecretConfigured: false,
-    botUsername: 'LudoArenaBot',
+    botUsername: 'LudoPlayGameBot',
     appShortName: 'play',
     appUrl: typeof window !== 'undefined' ? window.location.origin : '',
   });
@@ -57,7 +60,15 @@ export default function App() {
     }, 3200);
   }, []);
 
-  // Load non-secret bot status for invite links and BotFather setup console
+  const pushReaction = useCallback((event: EmojiReactionEvent) => {
+    soundFx.playEmojiPop();
+    triggerHaptic('light');
+    setReactions((prev) => [...prev.slice(-6), event]);
+    setTimeout(() => {
+      setReactions((prev) => prev.filter((item) => item.id !== event.id));
+    }, 1850);
+  }, []);
+
   useEffect(() => {
     fetch('/api/telegram/status')
       .then((res) => (res.ok ? res.json() : null))
@@ -67,7 +78,6 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Initialize Socket.IO connection
   useEffect(() => {
     const socket = io({
       path: '/socket.io',
@@ -82,7 +92,6 @@ export default function App() {
 
     socket.on('connect', () => {
       setConnected(true);
-      // Auto-join deep-linked room from Telegram start_param or ?room= query param
       if (launchCtx.initialRoomCode && !autoJoinedRef.current) {
         autoJoinedRef.current = true;
         socket.emit(
@@ -90,9 +99,10 @@ export default function App() {
           { roomId: launchCtx.initialRoomCode },
           (res: { ok: boolean; room?: RoomSnapshot; error?: string }) => {
             if (res.ok && res.room) {
+              setJoinError(null);
               setRoom(res.room);
             } else if (res.error) {
-              showToast(res.error);
+              setJoinError(res.error);
             }
           },
         );
@@ -114,6 +124,10 @@ export default function App() {
       setIsRolling(false);
     });
 
+    socket.on('room:emoji', (event: EmojiReactionEvent) => {
+      pushReaction(event);
+    });
+
     socket.on('room:error', (payload: { message?: string }) => {
       if (payload?.message) showToast(payload.message);
     });
@@ -122,9 +136,8 @@ export default function App() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [launchCtx, showToast]);
+  }, [launchCtx, showToast, pushReaction]);
 
-  // Keep browser URL synced with current room code for easy reload & sharing
   useEffect(() => {
     if (launchCtx.isTelegram || typeof window === 'undefined') return;
     const url = new URL(window.location.href);
@@ -136,7 +149,7 @@ export default function App() {
     window.history.replaceState({}, '', url.toString());
   }, [room?.roomId, launchCtx.isTelegram]);
 
-  // Play synthesized Web Audio & Telegram Haptics on game state transitions
+  // Sound FX, Haptics, and contextual Bot emoji reactions
   useEffect(() => {
     const act = room?.lastAction;
     if (!act || act.seq <= lastSeqRef.current) return;
@@ -149,18 +162,51 @@ export default function App() {
         soundFx.playDiceRoll();
         triggerHaptic('light');
         break;
-      case 'MOVED':
-        soundFx.playTokenHop();
-        triggerHaptic('light');
-        break;
-      case 'CAPTURED':
+      case 'CAPTURED': {
         soundFx.playCapture();
         triggerHaptic('heavy');
+        const actor = room.players.find((p) => p.id === act.actorId);
+        const victim = room.players.find((p) => p.color === act.capturedColor);
+        if (actor?.isBot) {
+          pushReaction({
+            id: `bot_cap_${act.seq}`,
+            playerId: actor.id,
+            playerName: actor.name,
+            color: actor.color,
+            seatIndex: actor.seatIndex,
+            emoji: '😎',
+            timestamp: Date.now(),
+          });
+        } else if (victim?.isBot) {
+          pushReaction({
+            id: `bot_vic_${act.seq}`,
+            playerId: victim.id,
+            playerName: victim.name,
+            color: victim.color,
+            seatIndex: victim.seatIndex,
+            emoji: '😱',
+            timestamp: Date.now(),
+          });
+        }
         break;
-      case 'TOKEN_HOME':
+      }
+      case 'TOKEN_HOME': {
         soundFx.playHomeFinish();
         triggerHaptic('success');
+        const actor = room.players.find((p) => p.id === act.actorId);
+        if (actor?.isBot) {
+          pushReaction({
+            id: `bot_home_${act.seq}`,
+            playerId: actor.id,
+            playerName: actor.name,
+            color: actor.color,
+            seatIndex: actor.seatIndex,
+            emoji: '🔥',
+            timestamp: Date.now(),
+          });
+        }
         break;
+      }
       case 'MATCH_FINISHED':
         soundFx.playVictory();
         triggerHaptic('success');
@@ -168,9 +214,8 @@ export default function App() {
       default:
         break;
     }
-  }, [room?.lastAction]);
+  }, [room, pushReaction]);
 
-  // Live per-second turn countdown timer
   useEffect(() => {
     if (!room || room.status !== 'PLAYING' || !room.turnDeadline) {
       setSecondsLeft(null);
@@ -188,8 +233,8 @@ export default function App() {
 
   const inviteUrl = useMemo(() => {
     if (!room) return typeof window !== 'undefined' ? window.location.origin : '';
-    if (launchCtx.isTelegram && botStatus.botUsername) {
-      return `https://t.me/${botStatus.botUsername}/${botStatus.appShortName}?startapp=${encodeURIComponent(room.roomId)}`;
+    if (launchCtx.isTelegram) {
+      return buildCleanTelegramDeepLink(room.roomId, botStatus.botUsername, botStatus.appShortName);
     }
     const base = typeof window !== 'undefined' ? window.location.origin : botStatus.appUrl;
     return `${base}/?room=${encodeURIComponent(room.roomId)}`;
@@ -203,17 +248,18 @@ export default function App() {
         triggerHaptic('light');
         setTimeout(() => setCopied(false), 1800);
       } catch {
-        showToast('Could not copy automatically — copy the code manually.');
+        showToast('Could not copy automatically.');
       }
     },
     [showToast],
   );
 
-  const handleCreateRoom = useCallback(
-    (mode: GameMode, maxPlayers: 2 | 3 | 4) => {
+  const handlePlayVsBots = useCallback(
+    (mode: GameMode, totalPlayers: 2 | 4) => {
+      setJoinError(null);
       socketRef.current?.emit(
-        'room:create',
-        { mode, maxPlayers },
+        'room:createBotMatch',
+        { mode, totalPlayers },
         (res: { ok: boolean; room?: RoomSnapshot; error?: string }) => {
           if (res.ok && res.room) {
             setRoom(res.room);
@@ -227,23 +273,20 @@ export default function App() {
     [showToast],
   );
 
-  const handleJoinRoom = useCallback(
-    (roomCode: string) => {
-      socketRef.current?.emit(
-        'room:join',
-        { roomId: roomCode },
-        (res: { ok: boolean; room?: RoomSnapshot; error?: string }) => {
-          if (res.ok && res.room) {
-            setRoom(res.room);
-            triggerHaptic('medium');
-          } else if (res.error) {
-            showToast(res.error);
-          }
-        },
-      );
-    },
-    [showToast],
-  );
+  const handleAddBot = useCallback(() => {
+    if (!room) return;
+    socketRef.current?.emit(
+      'room:addBot',
+      { roomId: room.roomId },
+      (res: { ok: boolean; error?: string }) => {
+        if (!res.ok && res.error) showToast(res.error);
+      },
+    );
+  }, [room, showToast]);
+
+  const handleStartInTelegramChat = useCallback(() => {
+    openTelegramChatPicker(botStatus.botUsername);
+  }, [botStatus.botUsername]);
 
   const handleConfigureRoom = useCallback(
     (config: { mode?: GameMode; maxPlayers?: 2 | 3 | 4 }) => {
@@ -300,6 +343,14 @@ export default function App() {
     [room, showToast],
   );
 
+  const handleSendEmoji = useCallback(
+    (emoji: AllowedEmoji) => {
+      if (!room) return;
+      socketRef.current?.emit('room:emoji', { roomId: room.roomId, emoji });
+    },
+    [room],
+  );
+
   const handleRematch = useCallback(() => {
     if (!room) return;
     socketRef.current?.emit(
@@ -314,20 +365,9 @@ export default function App() {
   const handleLeaveRoom = useCallback(() => {
     socketRef.current?.emit('room:leave');
     setRoom(null);
+    setJoinError(null);
+    setReactions([]);
   }, []);
-
-  const handleInviteFriends = useCallback(() => {
-    if (!room) return;
-    if (launchCtx.isTelegram) {
-      const opened = openTelegramInvitePicker(
-        room.roomId,
-        botStatus.botUsername,
-        botStatus.appShortName,
-      );
-      if (opened) return;
-    }
-    void copyToClipboard(inviteUrl);
-  }, [room, launchCtx.isTelegram, botStatus, inviteUrl, copyToClipboard]);
 
   const handleUpdatePreviewName = useCallback((nextName: string) => {
     savePreviewName(nextName);
@@ -362,128 +402,109 @@ export default function App() {
   const turnStatusMessage = useMemo(() => {
     if (!room) return '';
     if (isRolling) return 'Rolling the dice...';
-    if (room.lastAction && room.turnPhase === 'AWAIT_ROLL') {
-      if (
-        room.lastAction.type === 'CAPTURED' ||
-        room.lastAction.type === 'TOKEN_HOME' ||
-        room.lastAction.type === 'TRIPLE_SIX_FORFEIT' ||
-        room.lastAction.type === 'NO_MOVES'
-      ) {
-        return room.lastAction.message;
-      }
-    }
+
     if (isMyTurn) {
       return room.turnPhase === 'AWAIT_ROLL'
-        ? 'Tap Roll dice to take your turn'
-        : `Rolled ${room.currentDice} — tap a glowing token`;
+        ? 'Your turn — tap the die to roll!'
+        : `You rolled ${room.currentDice} — tap a glowing pawn`;
     }
+
+    const oppName = activePlayer?.name ?? 'Opponent';
     return room.turnPhase === 'AWAIT_MOVE'
-      ? `${activePlayer?.name ?? 'Player'} rolled ${room.currentDice} — choosing move`
-      : `Waiting for ${activePlayer?.name ?? 'player'} to roll`;
+      ? `${oppName} rolled ${room.currentDice} — moving...`
+      : `${oppName}'s turn...`;
   }, [room, isRolling, isMyTurn, activePlayer]);
 
-  // Mini App Shell Content (identical inside Telegram and inside Desktop Preview Frame)
   const miniAppContent = (
-    <div className="relative flex h-full min-h-[640px] w-full flex-col overflow-hidden bg-[#0B0E18] text-slate-50">
-      {/* Compact Telegram-Style Mini App Top Header (<= 52px) */}
-      <header className="relative z-20 flex h-13 shrink-0 items-center justify-between border-b border-white/6 bg-[#0E1220]/95 px-4">
-        <div className="flex items-center gap-2 min-w-0">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#0A0D16] text-slate-50">
+      {!launchCtx.isTelegram && (
+        <header className="relative z-20 flex h-12 shrink-0 items-center justify-between border-b border-white/8 bg-[#0E1322] px-4">
+          <span className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap truncate">
+            Ludo Arena
+          </span>
           {room && (
             <button
               type="button"
               onClick={handleLeaveRoom}
-              aria-label="Leave room"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition-colors hover:bg-white/8 hover:text-white"
+              className="flex h-8 items-center gap-1.5 rounded-lg bg-white/6 px-2.5 text-xs font-medium text-slate-300 transition-colors hover:bg-white/12 hover:text-white"
             >
-              <ChevronLeft className="h-5 w-5" />
+              <LogOut className="h-3.5 w-3.5" />
+              Exit
             </button>
           )}
-          <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
-            Play Ludo Arena
-          </span>
-        </div>
+        </header>
+      )}
 
-        <div className="flex items-center gap-2 shrink-0">
-          {room && (
-            <button
-              type="button"
-              onClick={() => void copyToClipboard(inviteUrl)}
-              className="flex h-9 items-center gap-1.5 rounded-xl bg-white/6 px-2.5 font-mono text-xs font-semibold text-slate-200 transition-colors hover:bg-white/12"
-            >
-              <span>{room.roomId}</span>
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5 text-slate-400" />}
-            </button>
-          )}
-        </div>
-      </header>
-
-      {/* Non-intrusive Error Toast */}
       {errorBanner && (
         <div
           role="alert"
-          className="absolute top-15 left-4 right-4 z-40 rounded-xl border border-red-500/30 bg-[#27121A]/95 px-3.5 py-2.5 text-xs font-medium text-red-200 shadow-lg backdrop-blur-sm"
+          className="absolute top-3 left-4 right-4 z-40 rounded-xl border border-red-500/35 bg-[#27121A]/95 px-3.5 py-2.5 text-xs font-medium text-red-200 shadow-lg backdrop-blur-sm"
         >
           {errorBanner}
         </div>
       )}
 
-      {/* Main View Switcher: Home -> Room Lobby -> Active Ludo Board */}
       {!room ? (
         <HomeLauncher
           botUsername={botStatus.botUsername}
           playerName={user.name}
+          isTelegram={launchCtx.isTelegram}
           connecting={!connected}
-          onCreateRoom={handleCreateRoom}
-          onJoinRoom={handleJoinRoom}
+          joinError={joinError}
+          onStartInTelegramChat={handleStartInTelegramChat}
+          onPlayVsBots={handlePlayVsBots}
         />
       ) : room.status === 'WAITING' ? (
         <RoomLobby
           room={room}
           myUserId={user.id}
           botUsername={botStatus.botUsername}
-          copied={copied}
           onConfigure={handleConfigureRoom}
+          onAddBot={handleAddBot}
           onStartMatch={handleStartMatch}
-          onInviteFriends={handleInviteFriends}
-          onCopyCode={() => void copyToClipboard(room.roomId)}
-          onLeaveRoom={handleLeaveRoom}
         />
       ) : (
-        <main className="relative flex flex-1 flex-col justify-between gap-3 px-3.5 py-3">
-          {/* Mode & Turn Info Bar */}
+        <main className="relative flex flex-1 flex-col justify-between gap-2 px-3 py-2">
+          {/* Compact match header */}
           <div className="flex items-center justify-between px-1 text-xs text-slate-400">
             <span>
-              {room.mode === 'QUICK' ? 'Quick Mode' : 'Classic Mode'} · First to {room.tokensToWin} Home
+              {room.mode === 'QUICK' ? 'Quick' : 'Classic'} · First to {room.tokensToWin} Home
             </span>
-            <span className="font-mono tabular-nums text-slate-300">
-              {room.players.length} Players
-            </span>
+            <button
+              type="button"
+              onClick={handleLeaveRoom}
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 transition-colors hover:text-white"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Leave
+            </button>
           </div>
 
-          {/* Dominant Visual Focal Anchor: 15x15 Ludo Board */}
+          {/* Board with Per-Player Corner Dice, Center Roll Pop & Emoji Bursts */}
           <div className="my-auto flex w-full items-center justify-center">
-            <LudoBoard room={room} myUserId={user.id} onSelectToken={handleSelectToken} />
+            <LudoBoard
+              room={room}
+              myUserId={user.id}
+              isRolling={isRolling}
+              secondsLeft={secondsLeft}
+              reactions={reactions}
+              onRoll={handleRollDice}
+              onSelectToken={handleSelectToken}
+            />
           </div>
 
-          {/* Ergonomic Thumb-Zone Dice Control */}
-          <DiceControl
-            activePlayer={activePlayer}
-            isMyTurn={isMyTurn}
-            turnPhase={room.turnPhase}
-            diceValue={room.currentDice}
-            isRolling={isRolling}
-            secondsLeft={secondsLeft}
-            statusMessage={turnStatusMessage}
+          {/* Live Emoji Reaction Bar + Audio Mute */}
+          <EmojiReactionBar
+            statusText={turnStatusMessage}
             muted={muted}
             onToggleMute={() => {
               const next = !muted;
               soundFx.muted = next;
               setMuted(next);
             }}
-            onRoll={handleRollDice}
+            onSendEmoji={handleSendEmoji}
           />
 
-          {/* Victory Podium Modal */}
           {room.status === 'FINISHED' && (
             <VictoryModal
               room={room}
@@ -497,25 +518,20 @@ export default function App() {
     </div>
   );
 
-  // Inside real Telegram Mini App: render full-bleed 100dvh mobile sheet
   if (launchCtx.isTelegram) {
-    return <div className="h-[100dvh] w-full overflow-hidden bg-[#0B0E18]">{miniAppContent}</div>;
+    return <div className="h-[100dvh] w-full overflow-hidden bg-[#0A0D16]">{miniAppContent}</div>;
   }
 
-  // Outside Telegram (Browser Preview Mode):
-  // Mobile viewports show full-screen Mini App; desktop viewports expand to a balanced 2-column workspace
   return (
     <div className="min-h-[100dvh] w-full bg-[#070911] text-slate-50">
       <div className="mx-auto flex min-h-[100dvh] w-full max-w-6xl flex-col lg:grid lg:grid-cols-[440px_1fr] lg:items-center lg:gap-10 lg:px-8 lg:py-8">
-        {/* Left Column: Playable Telegram Mini App Sheet */}
         <section
           aria-label="Ludo Arena Mini App"
-          className="flex min-h-[100dvh] w-full flex-col overflow-hidden bg-[#0B0E18] lg:min-h-[760px] lg:max-h-[840px] lg:rounded-[30px] lg:border lg:border-white/10 lg:shadow-[0_24px_80px_rgba(0,0,0,0.65)]"
+          className="flex min-h-[100dvh] w-full flex-col overflow-hidden bg-[#0A0D16] lg:min-h-[760px] lg:max-h-[840px] lg:rounded-[30px] lg:border lg:border-white/10 lg:shadow-[0_24px_80px_rgba(0,0,0,0.65)]"
         >
           {miniAppContent}
         </section>
 
-        {/* Right Column (Desktop Companion): Live Telegram Challenge Card + BotFather Setup */}
         <div className="hidden lg:block">
           <PreviewCompanion
             room={room}
