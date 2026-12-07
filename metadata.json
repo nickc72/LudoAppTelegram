@@ -1,0 +1,6 @@
+{
+  "name": "Ludo Arena",
+  "description": "Online multiplayer Ludo game built for Telegram Mini Apps and group chats, with Classic and Quick modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

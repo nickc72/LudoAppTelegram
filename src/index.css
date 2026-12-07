@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --tg-viewport-height: 100dvh;
+}
+
+html,
+body {
+  background-color: #0b0e18;
+  color: #f8fafc;
+  font-family: var(--font-sans);
+  overscroll-behavior: none;
+}
+
+@keyframes dice-tumble {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(-16deg) scale(1.08);
+  }
+  50% {
+    transform: rotate(14deg) scale(0.95);
+  }
+  75% {
+    transform: rotate(-10deg) scale(1.06);
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes token-halo {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.24);
+    opacity: 0.35;
+  }
+}
+
+@keyframes token-hop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.08);
+  }
+}
+
+.animate-dice-tumble {
+  animation: dice-tumble 0.38s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-token-halo {
+  animation: token-halo 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-token-hop {
+  animation: token-hop 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-dice-tumble,
+  .animate-token-halo,
+  .animate-token-hop {
+    animation: none;
+  }
+}
