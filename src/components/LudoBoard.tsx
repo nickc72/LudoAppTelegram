@@ -836,64 +836,71 @@ export function LudoBoard({
           })}
         </svg>
 
-        {/* On-Board Center Clickable Roll Button when it's YOUR turn to roll */}
+        {/* On-Board Center Glassy Roll Button when it's YOUR turn to roll */}
         {canIRoll && !activeRoll && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <button
               type="button"
               onClick={onRoll}
-              className="pointer-events-auto flex flex-col items-center gap-2 rounded-2xl border border-white/25 bg-[#0E1529] px-5 py-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.75)] transition-transform duration-150 hover:scale-105 active:scale-95"
+              className="pointer-events-auto relative flex flex-col items-center gap-2 rounded-3xl px-5 py-3.5 transition-transform duration-150 hover:scale-105 active:scale-95"
             >
-              <DiceGlyph
-                value={getPlayerDisplayedDice(activePlayer)}
-                accentHex={activePlayer ? FACTION_META[activePlayer.color].hex : '#3B82F6'}
-                size="md"
+              {/* Frosted glass backdrop rendered as sibling so 3D cube preserve-3d is untouched */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-3xl border border-white/35 bg-slate-900/35 shadow-[0_14px_38px_rgba(0,0,0,0.38),inset_0_1px_1px_rgba(255,255,255,0.45)] backdrop-blur-md"
               />
-              <span className="font-display text-xs font-bold tracking-wide text-white">
-                TAP TO ROLL
-              </span>
+              <div className="relative z-10 flex flex-col items-center gap-2">
+                <DiceGlyph
+                  value={getPlayerDisplayedDice(activePlayer)}
+                  accentHex={activePlayer ? FACTION_META[activePlayer.color].hex : '#3B82F6'}
+                  size="md"
+                />
+                <span className="font-display text-xs font-bold tracking-wide text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+                  TAP TO ROLL
+                </span>
+              </div>
             </button>
           </div>
         )}
 
-        {/* On-Board Center Smooth 3D Cube Roll Showcase for ANY player (you, friend, or bot) */}
+        {/* On-Board Center Glassy Smooth 3D Cube Roll Showcase for ANY player (you, friend, or bot) */}
         {(activeRoll || isRolling) && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <div
               key={activeRoll ? `roll_${activeRoll.seq}` : 'preroll'}
-              className="animate-dice-pop flex min-w-[144px] flex-col items-center gap-3 rounded-2xl border bg-[#0E1529] px-5 py-4 shadow-[0_18px_48px_rgba(0,0,0,0.82)]"
-              style={{
-                borderColor: activeRoll
-                  ? FACTION_META[activeRoll.color].hex
-                  : activePlayer
-                    ? FACTION_META[activePlayer.color].hex
-                    : '#3B82F6',
-              }}
+              className="relative flex min-w-[148px] flex-col items-center gap-2.5 rounded-3xl px-5 py-4"
             >
-              <DiceGlyph
-                value={activeRoll ? activeRoll.dice : null}
-                rollKey={activeRoll ? activeRoll.seq : 0}
-                preRolling={!activeRoll && isRolling}
-                accentHex={
-                  activeRoll
-                    ? FACTION_META[activeRoll.color].hex
-                    : activePlayer
-                      ? FACTION_META[activePlayer.color].hex
-                      : '#3B82F6'
-                }
-                size="lg"
+              {/* Identical frosted glass backdrop (no transform/opacity animation parent so backdrop-blur works cleanly!) */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-3xl border border-white/35 bg-slate-900/35 shadow-[0_14px_38px_rgba(0,0,0,0.38),inset_0_1px_1px_rgba(255,255,255,0.45)] backdrop-blur-md"
               />
-              <div className="min-h-[30px] text-center">
-                <div className="text-xs font-bold text-white transition-opacity duration-200">
-                  {activeRoll?.landed
-                    ? `${activeRoll.actorName} rolled ${activeRoll.dice}`
-                    : `${activeRoll?.actorName ?? (activePlayer?.id === myUserId ? 'You' : activePlayer?.name ?? 'Player')} rolling...`}
-                </div>
-                {activeRoll?.landed && activeRoll.subtitle && (
-                  <div className="mt-0.5 text-[11px] font-semibold text-amber-300">
-                    {activeRoll.subtitle}
+              <div className="relative z-10 flex flex-col items-center gap-2.5">
+                <DiceGlyph
+                  value={activeRoll ? activeRoll.dice : null}
+                  rollKey={activeRoll ? activeRoll.seq : 0}
+                  preRolling={!activeRoll && isRolling}
+                  accentHex={
+                    activeRoll
+                      ? FACTION_META[activeRoll.color].hex
+                      : activePlayer
+                        ? FACTION_META[activePlayer.color].hex
+                        : '#3B82F6'
+                  }
+                  size="lg"
+                />
+                <div className="min-h-[30px] text-center">
+                  <div className="text-xs font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] transition-opacity duration-200">
+                    {activeRoll?.landed
+                      ? `${activeRoll.actorName} rolled ${activeRoll.dice}`
+                      : `${activeRoll?.actorName ?? (activePlayer?.id === myUserId ? 'You' : activePlayer?.name ?? 'Player')} rolling...`}
                   </div>
-                )}
+                  {activeRoll?.landed && activeRoll.subtitle && (
+                    <div className="mt-0.5 text-[11px] font-bold text-amber-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                      {activeRoll.subtitle}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

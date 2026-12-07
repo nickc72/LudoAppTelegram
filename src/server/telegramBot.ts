@@ -155,17 +155,16 @@ function buildBannerPreviewOptions(config: TelegramConfig): Record<string, unkno
 function buildChallengeCaptionHtml(
   challengerName: string,
   mode: GameMode,
-  maxPlayers: number,
+  _maxPlayers: number,
   room?: RoomSnapshot,
 ): string {
   const modeTag = mode === 'QUICK' ? 'Quick' : 'Classic';
   const safeName = escapeHtml(challengerName);
 
   if (!room || room.players.length === 0) {
-    const targetPhrase = maxPlayers === 2 ? 'a player' : 'players';
     return [
-      `<b>${safeName}</b> challenges you to play <b>Ludo Arena</b> (${modeTag} · ${maxPlayers}P)`,
-      `<blockquote>⏳ Waiting for ${targetPhrase} to join...</blockquote>`,
+      `<b>${safeName}</b> challenges you to play <b>Ludo Arena</b> (${modeTag})`,
+      `<blockquote>⏳ Waiting for players to join...</blockquote>`,
     ].join('\n');
   }
 
@@ -292,13 +291,12 @@ export async function handleTelegramWebhookUpdate(
 
   // 2. Inline Query (@LudoPlayGameBot in any DM or Group Chat) — Matcho-style Article popup + Large Above-Text Banner Card
   if (update.inline_query) {
-    const { id: queryId, from, chat_type: chatType } = update.inline_query;
+    const { id: queryId, from } = update.inline_query;
     const senderName =
       [from.first_name, from.last_name].filter(Boolean).join(' ').trim() || 'A friend';
 
-    // Smart seat sizing: 2 players in DM/Saved Messages, 4 players in Groups
-    const isGroup = chatType === 'group' || chatType === 'supergroup';
-    const seatCap: 2 | 4 = isGroup ? 4 : 2;
+    // Always support up to 4 players (host can start with 2, 3, or 4 players in the lobby)
+    const seatCap: 4 = 4;
 
     const quickCode = buildEncodedRoomCode('QUICK', seatCap);
     const classicCode = buildEncodedRoomCode('CLASSIC', seatCap);
@@ -330,8 +328,8 @@ export async function handleTelegramWebhookUpdate(
       {
         type: 'article',
         id: `a_${quickCode}`,
-        title: `Ludo Arena — Quick (${seatCap} Players)`,
-        description: `Play Ludo Arena with up to ${seatCap} players! 1 token starts out · First to 2 Home wins.`,
+        title: 'Ludo Arena — Quick (Up to 4 Players)',
+        description: 'Play Ludo Arena with up to 4 players at once! 1 token starts out · First to 2 Home wins.',
         ...(bannerUrl
           ? { thumbnail_url: bannerUrl, thumbnail_width: 512, thumbnail_height: 512 }
           : {}),
@@ -347,8 +345,8 @@ export async function handleTelegramWebhookUpdate(
       {
         type: 'article',
         id: `a_${classicCode}`,
-        title: `Ludo Arena — Classic (${seatCap} Players)`,
-        description: `Classic ${seatCap}-player Ludo! Roll 6 to deploy · Safe stars · First to 4 Home wins.`,
+        title: 'Ludo Arena — Classic (Up to 4 Players)',
+        description: 'Classic Ludo with up to 4 players! Roll 6 to deploy · Safe stars · First to 4 Home wins.',
         ...(bannerUrl
           ? { thumbnail_url: bannerUrl, thumbnail_width: 512, thumbnail_height: 512 }
           : {}),
